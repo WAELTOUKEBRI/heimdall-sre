@@ -114,7 +114,7 @@ GitLab CI on a self-hosted runner:
 
 | Step | Scope | Status |
 |---|---|---|
-| 1 | Platform base: kind, Gitea, Argo CD, monitoring, logs, demo workload, CI | In progress |
+| 1 | Platform base: kind, Gitea, Argo CD, monitoring, logs, demo workload, CI | Done |
 | 2 | Evidence collection: Alertmanager webhook, PromQL, LogQL and events, incident store | |
 | 3 | Diagnosis: rules and a local LLM with structured, evidence-cited output | |
 | 4 | Remediation: policy-checked patch, pull request, post-sync verification, rollback | |
