@@ -34,6 +34,8 @@ gitea:
     APP_NAME: Heimdall GitOps
     server:
       ROOT_URL: http://localhost:3300/
+      # Explicit, so the chart renders the Service targetPort instead of null.
+      HTTP_PORT: 3000
       DISABLE_SSH: true
     database:
       DB_TYPE: sqlite3
