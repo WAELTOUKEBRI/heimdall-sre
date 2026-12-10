@@ -6,7 +6,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /srv
 
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+# Build-time only: give pip more than its 15 s default on a slow link.
+ARG PIP_DEFAULT_TIMEOUT=60
+RUN pip install --no-cache-dir --retries 5 -r requirements.txt
 
 COPY app/ app/
 
