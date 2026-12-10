@@ -1,0 +1,58 @@
+image:
+  repository: url-shortener
+  tag: "0.2.0"
+  pullPolicy: IfNotPresent
+
+# Used only when autoscaling is disabled.
+replicaCount: 2
+
+service:
+  type: ClusterIP
+  port: 80
+  # Only used when type is NodePort.
+  nodePort: null
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    cpu: 250m
+    memory: 128Mi
+
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 5
+  targetCPUUtilizationPercentage: 70
+
+podDisruptionBudget:
+  minAvailable: 1
+
+networkPolicy:
+  enabled: true
+
+redis:
+  image:
+    repository: redis
+    tag: "8.12-alpine"
+  storage: 1Gi
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 250m
+      memory: 256Mi
+
+# Prometheus Operator objects. Both need the monitoring.coreos.com CRDs.
+monitoring:
+  serviceMonitor:
+    enabled: false
+    interval: 15s
+  rules:
+    enabled: false
+    # Percentage of requests answered with a 5xx above which the API fails its SLO.
+    errorRatePercent: 5
+    # p95 latency, in seconds, above which the API is too slow.
+    latencyThresholdSeconds: 0.4

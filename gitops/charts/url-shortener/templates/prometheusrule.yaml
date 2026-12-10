@@ -1,0 +1,74 @@
+{{- if .Values.monitoring.rules.enabled }}
+{{- $ns := .Release.Namespace }}
+{{- $api := printf "%s-api" (include "url-shortener.fullname" .) }}
+{{- $redis := printf "%s-redis" (include "url-shortener.fullname" .) }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ include "url-shortener.fullname" . }}
+  labels:
+    {{- include "url-shortener.labels" . | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+spec:
+  groups:
+    - name: url-shortener.slo
+      rules:
+        - alert: UrlShortenerHighErrorRate
+          expr: |
+            sum(rate(http_requests_total{namespace="{{ $ns }}", service="{{ $api }}", status=~"5.."}[2m]))
+              /
+            sum(rate(http_requests_total{namespace="{{ $ns }}", service="{{ $api }}"}[2m]))
+              > {{ divf .Values.monitoring.rules.errorRatePercent 100 }}
+          for: 2m
+          labels:
+            severity: critical
+            service: {{ $api }}
+          annotations:
+            summary: More than {{ .Values.monitoring.rules.errorRatePercent }}% of requests fail with a 5xx.
+            description: '5xx ratio is {{ "{{" }} $value | humanizePercentage {{ "}}" }} over the last 2 minutes.'
+        - alert: UrlShortenerHighLatency
+          expr: |
+            histogram_quantile(0.95,
+              sum by (le) (rate(http_request_duration_seconds_bucket{namespace="{{ $ns }}", service="{{ $api }}"}[5m]))
+            ) > {{ .Values.monitoring.rules.latencyThresholdSeconds }}
+          for: 5m
+          labels:
+            severity: warning
+            service: {{ $api }}
+          annotations:
+            summary: p95 latency is above {{ .Values.monitoring.rules.latencyThresholdSeconds }}s.
+            description: 'p95 latency is {{ "{{" }} $value | humanizeDuration {{ "}}" }}.'
+    - name: url-shortener.workload
+      rules:
+        - alert: UrlShortenerApiUnavailableReplicas
+          expr: kube_deployment_status_replicas_unavailable{namespace="{{ $ns }}", deployment="{{ $api }}"} > 0
+          for: 2m
+          labels:
+            severity: warning
+            service: {{ $api }}
+          annotations:
+            summary: Some API replicas are not ready.
+            description: '{{ "{{" }} $value {{ "}}" }} replica(s) unavailable for 2 minutes.'
+        - alert: UrlShortenerContainerOOMKilled
+          expr: |
+            max by (namespace, pod, container) (
+              kube_pod_container_status_last_terminated_reason{namespace="{{ $ns }}", reason="OOMKilled"}
+            ) == 1
+            and on (namespace, pod, container)
+            increase(kube_pod_container_status_restarts_total{namespace="{{ $ns }}"}[10m]) > 0
+          labels:
+            severity: critical
+            service: {{ $redis }}
+          annotations:
+            summary: A container was killed for exceeding its memory limit.
+            description: '{{ "{{" }} $labels.pod {{ "}}" }}/{{ "{{" }} $labels.container {{ "}}" }} was OOMKilled in the last 10 minutes.'
+        - alert: UrlShortenerRedisRestarting
+          expr: increase(kube_pod_container_status_restarts_total{namespace="{{ $ns }}", pod=~"{{ $redis }}-.*"}[10m]) > 2
+          labels:
+            severity: critical
+            service: {{ $redis }}
+          annotations:
+            summary: Redis restarted more than twice in 10 minutes.
+            description: '{{ "{{" }} $labels.pod {{ "}}" }} restarted {{ "{{" }} $value | printf "%.0f" {{ "}}" }} times.'
+{{- end }}

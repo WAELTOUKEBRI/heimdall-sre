@@ -1,0 +1,9 @@
+URL shortener deployed as release "{{ .Release.Name }}".
+{{- if eq .Values.service.type "NodePort" }}
+
+The API is published on node port {{ .Values.service.nodePort }}.
+{{- end }}
+
+Try it:
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "url-shortener.fullname" . }}-api 8080:{{ .Values.service.port }}
+  curl -X POST localhost:8080/links -H 'Content-Type: application/json' -d '{"url":"https://example.com"}'

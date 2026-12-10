@@ -1,0 +1,24 @@
+# One-node kind cluster for the Heimdall lab.
+# Every port is published on 127.0.0.1 only: nothing is reachable from the LAN.
+# With WSL "mirrored" networking, Windows reaches them on localhost too.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: heimdall
+nodes:
+  - role: control-plane
+    extraPortMappings:
+      - containerPort: 30080 # Argo CD
+        hostPort: 8080
+        listenAddress: "127.0.0.1"
+      - containerPort: 30300 # Grafana
+        hostPort: 3000
+        listenAddress: "127.0.0.1"
+      - containerPort: 30330 # Gitea (GitOps repository)
+        hostPort: 3300
+        listenAddress: "127.0.0.1"
+      - containerPort: 30800 # url-shortener demo API
+        hostPort: 8000
+        listenAddress: "127.0.0.1"
+      - containerPort: 30400 # Heimdall console (step 5)
+        hostPort: 4000
+        listenAddress: "127.0.0.1"

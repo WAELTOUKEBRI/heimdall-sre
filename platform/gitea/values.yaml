@@ -1,0 +1,54 @@
+# In-cluster Gitea that hosts the GitOps repository Argo CD watches.
+# SQLite and in-memory caches: one small pod, no database to run.
+postgresql-ha:
+  enabled: false
+postgresql:
+  enabled: false
+valkey-cluster:
+  enabled: false
+valkey:
+  enabled: false
+
+# SQLite cannot be shared by two pods: stop the old pod before starting the new one.
+strategy:
+  type: Recreate
+
+persistence:
+  enabled: true
+  size: 2Gi
+
+service:
+  http:
+    type: NodePort
+    clusterIP: ""
+    port: 3000
+    nodePort: 30330
+
+gitea:
+  admin:
+    # Created by scripts/bootstrap.sh with a random password.
+    existingSecret: gitea-admin
+    email: admin@heimdall.local
+    passwordMode: keepUpdated
+  config:
+    APP_NAME: Heimdall GitOps
+    server:
+      ROOT_URL: http://localhost:3300/
+      DISABLE_SSH: true
+    database:
+      DB_TYPE: sqlite3
+    session:
+      PROVIDER: memory
+    cache:
+      ADAPTER: memory
+    queue:
+      TYPE: level
+    service:
+      DISABLE_REGISTRATION: true
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 128Mi
+  limits:
+    memory: 512Mi

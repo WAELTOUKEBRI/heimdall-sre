@@ -1,0 +1,41 @@
+# Production values for the url-shortener demo workload.
+# Argo CD applies this file. Heimdall never edits the cluster: it proposes
+# changes to this file in a pull request, and a human merges them.
+
+image:
+  repository: url-shortener
+  tag: "0.2.0"
+
+service:
+  type: NodePort
+  nodePort: 30800
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    cpu: 250m
+    memory: 128Mi
+
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 5
+  targetCPUUtilizationPercentage: 70
+
+monitoring:
+  serviceMonitor:
+    enabled: true
+  rules:
+    enabled: true
+
+redis:
+  storage: 1Gi
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 250m
+      memory: 256Mi

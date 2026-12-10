@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+# Shared helpers for the lab scripts. Sourced, not executed.
+
+if [ -t 1 ]; then
+  C_BOLD=$'\e[1m' C_DIM=$'\e[2m' C_GREEN=$'\e[32m' C_YELLOW=$'\e[33m' C_RED=$'\e[31m' C_RESET=$'\e[0m'
+else
+  C_BOLD="" C_DIM="" C_GREEN="" C_YELLOW="" C_RED="" C_RESET=""
+fi
+
+step() { printf '\n%s[%s] %s%s\n' "$C_BOLD" "$1" "$2" "$C_RESET"; }
+info() { printf '  %s%s%s\n' "$C_DIM" "$*" "$C_RESET"; }
+ok() { printf '  %s✓%s %s\n' "$C_GREEN" "$C_RESET" "$*"; }
+warn() { printf '  %s!%s %s\n' "$C_YELLOW" "$C_RESET" "$*" >&2; }
+die() {
+  printf '%sError:%s %s\n' "$C_RED" "$C_RESET" "$*" >&2
+  exit 1
+}
+
+# require <command>...: stop early with a clear message if a tool is missing.
+require() {
+  local missing=()
+  for cmd in "$@"; do
+    command -v "$cmd" >/dev/null 2>&1 || missing+=("$cmd")
+  done
+  if [ "${#missing[@]}" -gt 0 ]; then
+    die "missing tools: ${missing[*]} (run 'make tools' for kind, kubectl and helm)"
+  fi
+}
+
+# wait_http <url> <timeout_seconds>: wait until the URL answers with a 2xx.
+wait_http() {
+  local url=$1 timeout=$2 waited=0
+  until curl -fsS -o /dev/null "$url" 2>/dev/null; do
+    [ "$waited" -ge "$timeout" ] && die "no answer from $url after ${timeout}s"
+    sleep 3
+    waited=$((waited + 3))
+  done
+}
+
+ensure_namespace() {
+  kubectl create namespace "$1" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+}
+
+# random_password: 24 alphanumeric characters.
+random_password() {
+  openssl rand -base64 48 | tr -dc 'A-Za-z0-9' | cut -c1-24
+}
+
+# ensure_secret <namespace> <name> <user_key> <user> <password_key>
+# Creates the secret once with a random password, then prints the password.
+# The password goes through stdin, never through command-line arguments.
+ensure_secret() {
+  local ns=$1 name=$2 user_key=$3 user=$4 password_key=$5 password
+  if kubectl -n "$ns" get secret "$name" >/dev/null 2>&1; then
+    kubectl -n "$ns" get secret "$name" -o "jsonpath={.data.$password_key}" | base64 -d
+    return
+  fi
+  password="$(random_password)"
+  kubectl apply -f - >/dev/null <<YAML
+apiVersion: v1
+kind: Secret
+metadata:
+  name: $name
+  namespace: $ns
+type: Opaque
+stringData:
+  $user_key: "$user"
+  $password_key: "$password"
+YAML
+  printf '%s' "$password"
+}
+
+# PIDs of the port-forwards started by port_forward, stopped by stop_port_forwards.
+PORT_FORWARD_PIDS=()
+
+# port_forward <namespace> <service> <local_port> <remote_port>
+port_forward() {
+  local ns=$1 svc=$2 local_port=$3 remote_port=$4 waited=0
+  kubectl -n "$ns" port-forward "svc/$svc" "$local_port:$remote_port" >/dev/null 2>&1 &
+  PORT_FORWARD_PIDS+=("$!")
+  until (exec 3<>"/dev/tcp/127.0.0.1/$local_port") 2>/dev/null; do
+    [ "$waited" -ge 30 ] && die "port-forward to $ns/$svc did not start"
+    sleep 1
+    waited=$((waited + 1))
+  done
+}
+
+stop_port_forwards() {
+  local pid
+  for pid in "${PORT_FORWARD_PIDS[@]}"; do
+    kill "$pid" 2>/dev/null || true
+  done
+}
+
+# app_states: one line per Argo CD Application: "<name> <sync> <health>".
+app_states() {
+  kubectl -n argocd get applications.argoproj.io \
+    -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.status.sync.status}{" "}{.status.health.status}{"\n"}{end}' \
+    2>/dev/null
+}

@@ -1,0 +1,5 @@
+-r requirements.txt
+httpx==0.29.0
+fakeredis==2.41.0
+pytest==9.2.0
+ruff==0.17.6

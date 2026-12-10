@@ -1,0 +1,14 @@
+# Lab credentials written by scripts/bootstrap.sh
+.secrets/
+
+# CI output
+rendered/
+image.tar
+report.xml
+
+# Python
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+.cache/

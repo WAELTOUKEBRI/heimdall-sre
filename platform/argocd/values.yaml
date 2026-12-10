@@ -1,0 +1,73 @@
+# Argo CD for a local lab: no SSO, no notifications, plain HTTP on a local port.
+global:
+  domain: localhost:8080
+
+configs:
+  params:
+    # TLS is not terminated in the lab; the port is bound to 127.0.0.1 only.
+    server.insecure: true
+  cm:
+    # Poll the GitOps repository every 30 s so merged fixes roll out quickly.
+    timeout.reconciliation: 30s
+    exec.enabled: false
+    # Report the health of child Applications, so sync waves in the
+    # app-of-apps wait for the monitoring stack before deploying workloads.
+    resource.customizations.health.argoproj.io_Application: |
+      hs = {}
+      hs.status = "Progressing"
+      hs.message = ""
+      if obj.status ~= nil and obj.status.health ~= nil then
+        hs.status = obj.status.health.status
+        if obj.status.health.message ~= nil then
+          hs.message = obj.status.health.message
+        end
+      end
+      return hs
+
+dex:
+  enabled: false
+notifications:
+  enabled: false
+
+server:
+  service:
+    type: NodePort
+    nodePortHttp: 30080
+  resources:
+    requests:
+      cpu: 50m
+      memory: 96Mi
+    limits:
+      memory: 384Mi
+
+controller:
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      memory: 1Gi
+
+repoServer:
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      memory: 512Mi
+
+redis:
+  resources:
+    requests:
+      cpu: 20m
+      memory: 32Mi
+    limits:
+      memory: 128Mi
+
+applicationSet:
+  resources:
+    requests:
+      cpu: 10m
+      memory: 48Mi
+    limits:
+      memory: 128Mi

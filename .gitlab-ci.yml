@@ -1,0 +1,161 @@
+# CI for heimdall-sre. Runs on a self-hosted GitLab runner (Docker executor, privileged for dind).
+#   lint      shell, YAML and Dockerfile linters
+#   test      demo app tests and the Grafana dashboard JSON
+#   build     render every Helm chart with the lab values; build the demo image
+#   validate  Kubernetes schema validation of the rendered manifests
+#   security  secret scan of the full history, IaC misconfigurations, image CVEs
+# Every tool image is pinned to a version.
+
+stages:
+  - lint
+  - test
+  - build
+  - validate
+  - security
+
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
+      when: never
+    - if: $CI_COMMIT_BRANCH
+
+default:
+  interruptible: true
+
+variables:
+  CRD_SCHEMAS: "https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json"
+  TRIVY_CACHE_DIR: "$CI_PROJECT_DIR/.cache/trivy"
+  PIP_CACHE_DIR: "$CI_PROJECT_DIR/.cache/pip"
+
+# ---------- lint ----------
+
+shellcheck:
+  stage: lint
+  image: koalaman/shellcheck-alpine:v0.11.0
+  script:
+    - shellcheck -x scripts/*.sh scripts/ci/*.sh demo/url-shortener/scripts/*.sh
+
+yamllint:
+  stage: lint
+  image: python:3.12-slim
+  cache:
+    key: pip-lint
+    paths: [.cache/pip]
+  script:
+    - pip install --quiet yamllint==1.38.0
+    - yamllint --strict .
+
+hadolint:
+  stage: lint
+  image: hadolint/hadolint:v2.16.1-debian
+  script:
+    - hadolint --failure-threshold error demo/url-shortener/Dockerfile
+
+# ---------- test ----------
+
+demo-app-tests:
+  stage: test
+  image: python:3.12-slim
+  needs: []
+  cache:
+    key:
+      files: [demo/url-shortener/requirements-dev.txt]
+    paths: [.cache/pip]
+  script:
+    - python -m json.tool gitops/platform/dashboards/url-shortener.json > /dev/null
+    - cd demo/url-shortener
+    - pip install --quiet -r requirements-dev.txt
+    - ruff check .
+    - ruff format --check .
+    - pytest -q --junitxml=report.xml
+  artifacts:
+    when: always
+    reports:
+      junit: demo/url-shortener/report.xml
+
+# ---------- build ----------
+
+render-manifests:
+  stage: build
+  image:
+    name: alpine/helm:3.22.2
+    entrypoint: [""]
+  needs: []
+  script:
+    - scripts/ci/render.sh
+  artifacts:
+    paths: [rendered/]
+    expire_in: 1 week
+
+build-image:
+  stage: build
+  image: docker:27
+  services:
+    - docker:27-dind
+  needs: []
+  variables:
+    DOCKER_TLS_CERTDIR: "/certs"
+  script:
+    - docker build -t "url-shortener:$CI_COMMIT_SHORT_SHA" demo/url-shortener
+    - docker save "url-shortener:$CI_COMMIT_SHORT_SHA" -o image.tar
+  artifacts:
+    paths: [image.tar]
+    expire_in: 1 day
+
+# ---------- validate ----------
+
+kubeconform:
+  stage: validate
+  image:
+    name: ghcr.io/yannh/kubeconform:v0.8.0-alpine
+    entrypoint: [""]
+  needs: [render-manifests]
+  script:
+    # Our chart and the Argo CD Applications: every resource must match a schema.
+    - /kubeconform -summary -strict -schema-location default -schema-location "$CRD_SCHEMAS" rendered/workload rendered/argocd
+    # Upstream charts: validated, but CRDs without a published schema are skipped.
+    - /kubeconform -summary -ignore-missing-schemas -schema-location default -schema-location "$CRD_SCHEMAS" rendered/platform
+
+# ---------- security ----------
+
+gitleaks:
+  stage: security
+  image:
+    name: zricethezav/gitleaks:v8.30.1
+    entrypoint: [""]
+  needs: []
+  variables:
+    GIT_DEPTH: "0" # full history: a secret removed later is still a leak
+  script:
+    - gitleaks git --redact --verbose .
+
+trivy-config:
+  stage: security
+  image:
+    name: aquasec/trivy:0.76.2
+    entrypoint: [""]
+  needs: [render-manifests]
+  cache:
+    key: trivy
+    paths: [.cache/trivy]
+  script:
+    # Our chart and Dockerfile: any HIGH or CRITICAL misconfiguration fails the pipeline.
+    - trivy config --severity HIGH,CRITICAL --exit-code 1 rendered/workload
+    - trivy config --severity HIGH,CRITICAL --exit-code 1 demo/url-shortener
+    # Upstream charts: reported for information only, they are not ours to fix.
+    - trivy config --severity HIGH,CRITICAL --exit-code 0 rendered/platform
+
+trivy-image:
+  stage: security
+  image:
+    name: aquasec/trivy:0.76.2
+    entrypoint: [""]
+  needs: [build-image]
+  cache:
+    key: trivy
+    paths: [.cache/trivy]
+  script:
+    - trivy image --input image.tar --severity HIGH,CRITICAL --exit-code 0 --no-progress
+    # Fail on any CRITICAL vulnerability that already has a fix.
+    - trivy image --input image.tar --severity CRITICAL --ignore-unfixed --exit-code 1 --no-progress
