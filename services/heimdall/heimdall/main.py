@@ -76,15 +76,23 @@ def create_app(
         **clock_kwargs,
     )
     store = IncidentStore(settings.db_path)
-    service = IncidentService(store, collector, settings.watch_namespaces, **clock_kwargs)
+    service = IncidentService(
+        store,
+        collector,
+        settings.watch_namespaces,
+        refresh_seconds=settings.evidence_refresh_seconds,
+        refresh_for_minutes=settings.evidence_refresh_for_minutes,
+        **clock_kwargs,
+    )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         yield
+        await service.shutdown()
         for client in clients.values():
             await client.aclose()
 
-    app = FastAPI(title="Heimdall", version="0.1.2", lifespan=lifespan)
+    app = FastAPI(title="Heimdall", version="0.1.3", lifespan=lifespan)
     app.state.service = service
 
     def require_token(authorization: Annotated[str | None, Header()] = None) -> None:

@@ -85,11 +85,15 @@ def test_instruction_like_log_line_is_quarantined(client):
     assert any("quarantined" in t["message"] for t in incident["timeline"])
 
 
-def test_log_lines_are_cleaned(client):
+def test_log_lines_are_cleaned_and_filtered(client):
     client.post("/api/v1/alerts", json=payload(alert()), headers=auth())
     logs = next(e for e in get(client, "INC-0001")["evidence"] if e["title"] == "Error lines in logs")
-    assert all("\x1b" not in row["line"] for row in logs["data"])
-    assert "ERROR Exception in ASGI application" in [row["line"] for row in logs["data"]]
+    lines = [row["line"] for row in logs["data"]]
+    assert all("\x1b" not in line for line in lines)
+    assert "ERROR Exception in ASGI application" in lines
+    # The Redis notice and the INFO access log matched Loki's pre-filter but are not errors.
+    assert len(lines) == 2
+    assert "ConnectionError" in logs["summary"]
 
 
 def test_alerts_of_one_namespace_join_the_open_incident(client):

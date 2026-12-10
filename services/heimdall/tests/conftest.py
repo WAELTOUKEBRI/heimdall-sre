@@ -42,6 +42,7 @@ class FakeCluster:
     def __init__(self, healthy: bool = False):
         self.healthy = healthy
         self.down: set[str] = set()
+        self.hidden: set[str] = set()  # PromQL fragments that return nothing, for now
         self.calls: list[tuple[str, str]] = []
 
     # ---------- Prometheus ----------
@@ -51,7 +52,7 @@ class FakeCluster:
             if 'resource="memory"' in expr:
                 return "vector", [_vector(REDIS, 268435456)]
             return "vector", [_vector({**REDIS, "pod": "url-shortener-api-abc", "container": "api"}, 0.25)]
-        if self.healthy:
+        if self.healthy or any(fragment in expr for fragment in self.hidden):
             return ("matrix" if "working_set" in expr or "http_" in expr else "vector"), []
         if "restarts_total" in expr:
             return "vector", [_vector(REDIS, 3)]
@@ -95,6 +96,9 @@ class FakeCluster:
                         "redis.exceptions.ConnectionError: Error 111 connecting to url-shortener-redis:6379.",
                     ),
                     (3, "\x1b[31mERROR\x1b[0m Exception in ASGI application"),
+                    # Matches the Loki pre-filter, but is a Redis notice, not an error.
+                    (1, "1:M 10 Dec 2026 14:09:00.000 * <bf>      { bf-error-rate       :      0.01 }"),
+                    (1.5, 'INFO:     10.244.0.1:4000 - "GET /error-page HTTP/1.1" 404 Not Found'),
                 ]
             else:  # instruction scan
                 lines = [(4, MALICIOUS_LINE)]
@@ -176,10 +180,24 @@ class FakeCluster:
         }
 
 
+class Clock:
+    def __init__(self):
+        self.now = NOW
+
+    def __call__(self) -> datetime:
+        return self.now
+
+
+@pytest.fixture
+def clock() -> Clock:
+    return Clock()
+
+
 @pytest.fixture
 def settings(tmp_path) -> Settings:
     return Settings(
         webhook_token=TOKEN,
+        evidence_refresh_seconds=0,
         db_path=str(tmp_path / "heimdall.db"),
         kubernetes_token_path=str(tmp_path / "missing-token"),
         kubernetes_ca_path=str(tmp_path / "missing-ca.crt"),
@@ -193,8 +211,8 @@ def cluster() -> FakeCluster:
 
 
 @pytest.fixture
-def client(settings, cluster):
-    app = create_app(settings, transports=cluster.transports(), clock=lambda: NOW)
+def client(settings, cluster, clock):
+    app = create_app(settings, transports=cluster.transports(), clock=clock)
     with TestClient(app) as test_client:
         yield test_client
 

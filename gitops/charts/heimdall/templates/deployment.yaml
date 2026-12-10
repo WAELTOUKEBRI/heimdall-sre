@@ -49,6 +49,8 @@ spec:
               value: {{ .Values.lokiUrl | quote }}
             - name: HEIMDALL_EVIDENCE_WINDOW_MINUTES
               value: {{ .Values.evidenceWindowMinutes | quote }}
+            - name: HEIMDALL_EVIDENCE_REFRESH_SECONDS
+              value: {{ .Values.evidenceRefreshSeconds | quote }}
             - name: HEIMDALL_DB_PATH
               value: /data/heimdall.db
           readinessProbe:

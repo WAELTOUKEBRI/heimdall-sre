@@ -132,6 +132,17 @@ while [ -z "$ref" ]; do
 done
 stop_traffic
 ok "$ref is open"
+
+# Metrics lag behind events: give Heimdall time for one evidence refresh.
+age="$(curl -fsS "$HEIMDALL/api/v1/incidents/$ref" | python3 -c '
+import json, sys
+from datetime import datetime, timezone
+opened = datetime.fromisoformat(json.load(sys.stdin)["opened_at"].replace("Z", "+00:00"))
+print(int((datetime.now(timezone.utc) - opened).total_seconds()))')"
+if [ "$age" -lt 135 ]; then
+  info "waiting $((135 - age))s for Heimdall to refresh its evidence once"
+  sleep $((135 - age))
+fi
 print_incident "$ref"
 
 echo

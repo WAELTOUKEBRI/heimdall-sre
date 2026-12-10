@@ -18,6 +18,9 @@ class Settings:
     watch_namespaces: tuple[str, ...] = ("prod",)
     db_path: str = "/data/heimdall.db"
     evidence_window_minutes: int = 15
+    # While an incident is open, its evidence is collected again at this interval.
+    evidence_refresh_seconds: float = 120
+    evidence_refresh_for_minutes: int = 15
     http_timeout_seconds: float = 5.0
     max_log_lines: int = 20
 
@@ -40,5 +43,8 @@ def load_settings(env=None) -> Settings:
         db_path=env.get("HEIMDALL_DB_PATH", defaults.db_path),
         evidence_window_minutes=int(
             env.get("HEIMDALL_EVIDENCE_WINDOW_MINUTES", defaults.evidence_window_minutes)
+        ),
+        evidence_refresh_seconds=float(
+            env.get("HEIMDALL_EVIDENCE_REFRESH_SECONDS", defaults.evidence_refresh_seconds)
         ),
     )

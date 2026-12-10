@@ -1,6 +1,6 @@
 image:
   repository: heimdall
-  tag: "0.1.2"
+  tag: "0.1.3"
   pullPolicy: IfNotPresent
 
 # Namespaces Heimdall investigates. It gets read-only access to these only.
@@ -12,6 +12,8 @@ lokiUrl: http://loki-gateway.monitoring.svc.cluster.local
 # Namespace of Prometheus, Alertmanager and Loki, for the network policy.
 monitoringNamespace: monitoring
 evidenceWindowMinutes: 15
+# While an incident is open, its evidence is collected again at this interval.
+evidenceRefreshSeconds: 120
 
 # Secret holding the bearer token Alertmanager sends with each webhook call.
 webhookSecret:

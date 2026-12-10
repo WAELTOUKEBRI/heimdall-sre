@@ -2,12 +2,15 @@
 
 One open incident per watched namespace: every warning or critical alert of that
 namespace joins it until all its alerts are resolved. New firing alerts trigger a
-fresh evidence collection, so the evidence always matches the latest symptoms.
+fresh evidence collection, and while the incident is open its evidence is refreshed
+every few minutes: metrics lag behind events (scrape intervals, rate windows), and
+a symptom that was not visible at the first collection can be by the next one.
 """
 
+import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from heimdall import metrics
 from heimdall.evidence.collector import EvidenceCollector
@@ -47,11 +50,16 @@ class IncidentService:
         collector: EvidenceCollector,
         watch_namespaces: tuple[str, ...],
         clock: Callable[[], datetime] = _utcnow,
+        refresh_seconds: float = 0,
+        refresh_for_minutes: int = 15,
     ):
         self.store = store
         self.collector = collector
         self.watch_namespaces = set(watch_namespaces)
         self.clock = clock
+        self.refresh_seconds = refresh_seconds
+        self.refresh_for = timedelta(minutes=refresh_for_minutes)
+        self._refresh_tasks: dict[int, asyncio.Task] = {}
         metrics.INCIDENTS_OPEN.set(store.count_open())
 
     def ingest(self, payload: AlertmanagerPayload) -> IngestResult:
@@ -146,7 +154,7 @@ class IncidentService:
         incident.timeline.append(TimelineEntry(at=now, kind="alert", message=f"{name} firing again"))
         return True
 
-    async def collect_evidence(self, incident_id: int) -> None:
+    async def collect_evidence(self, incident_id: int, refresh: bool = False) -> None:
         incident = self.store.get(incident_id)
         if incident is None:
             return
@@ -155,6 +163,7 @@ class IncidentService:
         incident = self.store.get(incident_id)  # re-read: alerts may have changed meanwhile
         if incident is None:
             return
+        known_titles = {e.title for e in incident.evidence}
         incident.evidence = result.evidence
         incident.evidence_errors = result.errors
         if not result.errors:
@@ -163,20 +172,66 @@ class IncidentService:
             incident.evidence_status = "partial" if result.evidence else "failed"
 
         now = self.clock()
-        message = (
-            f"Evidence collected: {len(result.evidence)} finding(s) from {result.checks_run} checks "
-            f"in {result.duration_seconds:.1f}s"
-        )
-        if result.errors:
-            message += f", {len(result.errors)} check(s) failed"
-        incident.timeline.append(TimelineEntry(at=now, kind="evidence", message=message))
-        quarantined = sum(1 for e in result.evidence if e.suspicious)
-        if quarantined:
-            incident.timeline.append(
-                TimelineEntry(
-                    at=now,
-                    kind="evidence",
-                    message=f"{quarantined} item(s) with instruction-like text quarantined, kept as data",
+        if refresh:
+            new_titles = [e.title for e in result.evidence if e.title not in known_titles]
+            if new_titles:
+                incident.timeline.append(
+                    TimelineEntry(
+                        at=now,
+                        kind="evidence",
+                        message="Evidence refreshed, new finding(s): " + ", ".join(new_titles),
+                    )
                 )
+        else:
+            message = (
+                f"Evidence collected: {len(result.evidence)} finding(s) from {result.checks_run} checks "
+                f"in {result.duration_seconds:.1f}s"
             )
+            if result.errors:
+                message += f", {len(result.errors)} check(s) failed"
+            incident.timeline.append(TimelineEntry(at=now, kind="evidence", message=message))
+            quarantined = sum(1 for e in result.evidence if e.suspicious)
+            if quarantined:
+                incident.timeline.append(
+                    TimelineEntry(
+                        at=now,
+                        kind="evidence",
+                        message=f"{quarantined} item(s) with instruction-like text quarantined, kept as data",
+                    )
+                )
         self.store.save(incident)
+        if not refresh:
+            self._start_refresh(incident_id)
+
+    # ---------- periodic refresh while the incident is open ----------
+
+    def _start_refresh(self, incident_id: int) -> None:
+        if self.refresh_seconds <= 0 or incident_id in self._refresh_tasks:
+            return
+        task = asyncio.get_running_loop().create_task(self._refresh_loop(incident_id))
+        self._refresh_tasks[incident_id] = task
+
+    async def _refresh_loop(self, incident_id: int) -> None:
+        try:
+            while True:
+                await asyncio.sleep(self.refresh_seconds)
+                if not await self.refresh(incident_id):
+                    return
+        finally:
+            self._refresh_tasks.pop(incident_id, None)
+
+    async def refresh(self, incident_id: int) -> bool:
+        """One refresh pass. Returns False once the incident is closed or old enough."""
+        incident = self.store.get(incident_id)
+        if incident is None or incident.status != "open":
+            return False
+        if self.clock() - incident.opened_at > self.refresh_for:
+            return False
+        await self.collect_evidence(incident_id, refresh=True)
+        return True
+
+    async def shutdown(self) -> None:
+        tasks = list(self._refresh_tasks.values())
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)

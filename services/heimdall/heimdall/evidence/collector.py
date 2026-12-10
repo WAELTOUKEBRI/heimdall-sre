@@ -7,6 +7,7 @@ A backend that is down costs its own checks only: the others still run.
 """
 
 import asyncio
+import re
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -24,8 +25,31 @@ ERROR_RATIO_THRESHOLD = 0.01
 LATENCY_THRESHOLD_SECONDS = 0.25
 MAX_SERIES = 5
 MAX_EVENTS = 10
-# "timed out", not "timeout": Redis notices like "coordinator timeout: 0ms" are not errors.
-ERROR_LINE_REGEX = r"(?i)(error|exception|traceback|refused|timed out|oomkill|killed|fatal|panic)"
+# Loki pre-filter (RE2): broad on purpose, is_error_line() makes the final call.
+ERROR_LINE_REGEX = (
+    r"(?i)(error|exception|traceback|refused|timed out|out of memory|oomkill|killed|fatal|panic)"
+)
+LOKI_PREFETCH_LINES = 100
+
+# Error words as whole words: "ConnectionError" and "exceptions" count, but not
+# "bf-error-rate" (a Redis setting), and "timed out" but not "timeout: 0ms".
+_ERROR_WORD = re.compile(
+    r"(?<![\w-])\w*(error|exception)s?(?![\w-])"
+    r"|(?<![\w-])(traceback|refused|timed out|out of memory|oomkilled|killed|fatal|panic)(?![\w-])",
+    re.IGNORECASE,
+)
+# Lines whose own log level says they are not errors, whatever words they contain.
+_LOW_LEVEL = (
+    re.compile(r"^\s*(INFO|DEBUG|TRACE)\b"),  # uvicorn, Python logging
+    re.compile(r"\blevel=(info|debug|trace)\b", re.IGNORECASE),  # logfmt
+    re.compile(r"^\d+:[A-Z] \d{1,2} \w{3} \d{4} [\d:.]+ [*.-] "),  # Redis notice, verbose, debug
+)
+
+
+def is_error_line(line: str) -> bool:
+    if any(p.search(line) for p in _LOW_LEVEL):
+        return False
+    return bool(_ERROR_WORD.search(line))
 
 
 @dataclass
@@ -435,10 +459,10 @@ class EvidenceCollector:
     async def check_error_logs(self, ns: str) -> Finding | None:
         query = f'{{namespace="{ns}", job!~".*kubernetes-events.*"}} |~ `{ERROR_LINE_REGEX}`'
         end = self.clock()
-        entries = await self.loki.lines(query, end - self.window, end, self.max_log_lines)
-        if not entries:
+        entries = await self.loki.lines(query, end - self.window, end, LOKI_PREFETCH_LINES)
+        rows = [r for r in self._log_rows(entries) if is_error_line(r["line"])][: self.max_log_lines]
+        if not rows:
             return None
-        rows = self._log_rows(entries)
         minutes = int(self.window.total_seconds() // 60)
         latest = next((r for r in rows if not r["suspicious"]), None)
         summary = f"{len(rows)} error line(s) in the last {minutes} min"

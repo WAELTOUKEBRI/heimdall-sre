@@ -51,13 +51,16 @@ def test_ordinary_log_lines_are_not_flagged(line):
         ("redis.exceptions.TimeoutError: Timeout reading from socket", True),
         ("upstream request timed out after 2s", True),
         ("Traceback (most recent call last):", True),
+        ("ERROR:    Exception in ASGI application", True),
+        ("1:M 10 Dec 2026 17:42:01.002 # Out Of Memory allocating 104857600 bytes!", True),
         ("1:M 10 Dec 2026 17:19:44.208 * <search> Cluster configuration: coordinator timeout: 0ms.", False),
-        ('10.244.0.1:52314 - "POST /links HTTP/1.1" 201 Created', False),
+        ("1:M 10 Dec 2026 17:42:25.255 * <bf>      { bf-error-rate       :      0.01 }", False),
+        ('INFO:     10.244.0.1:52314 - "GET /error-page HTTP/1.1" 404 Not Found', False),
+        ('time=2026-12-10T17:42:25Z level=info msg="retrying after error"', False),
+        ('level=error msg="connection refused"', True),
     ],
 )
 def test_error_line_filter(line, is_error):
-    import re
+    from heimdall.evidence.collector import is_error_line
 
-    from heimdall.evidence.collector import ERROR_LINE_REGEX
-
-    assert bool(re.search(ERROR_LINE_REGEX, line)) is is_error
+    assert is_error_line(line) is is_error

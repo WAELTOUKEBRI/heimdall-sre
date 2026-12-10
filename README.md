@@ -78,8 +78,13 @@ Meta-alerts such as `Watchdog` and `InfoInhibitor`, and info alerts, never reach
    - Prometheus: container restarts, last termination reason (OOMKilled...), memory
      against limit, CPU throttling, unavailable replicas, 5xx ratio, p95 latency
    - Kubernetes API: pods not ready or restarting, recent warning events
-   - Loki: recent error lines, and a scan for text written to manipulate an AI model
-3. **Resilience.** A backend that is down costs its own checks only: the incident is
+   - Loki: recent error lines (judged by whole words and log level, so a Redis notice
+     about `bf-error-rate` is not an error), and a scan for text written to manipulate
+     an AI model
+3. **Refresh.** Metrics lag behind events (scrape intervals, rate windows), so while
+   the incident is open its evidence is collected again every 2 minutes, for 15
+   minutes. New findings are noted in the timeline.
+4. **Resilience.** A backend that is down costs its own checks only: the incident is
    marked `partial` and lists what failed.
 
 ### Security model
