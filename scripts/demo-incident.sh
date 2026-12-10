@@ -73,10 +73,10 @@ PY
 fill_until_killed() {
   local batch script
   "${REDIS[@]}" CONFIG SET appendonly no >/dev/null
-  for batch in $(seq 1 40); do
-    script="for i=1,200 do redis.call('SET','chaos:$batch:'..i,string.rep('x',100000)) end return 'ok'"
+  for batch in $(seq 1 60); do
+    script="for i=1,100 do redis.call('SET','chaos:$batch:'..i,string.rep('x',100000)) end return 'ok'"
     if ! "${REDIS[@]}" EVAL "$script" 0 >/dev/null 2>&1; then
-      ok "Redis stopped answering after about $((batch * 20)) MB"
+      ok "Redis stopped answering after about $((batch * 10)) MB"
       return
     fi
     sleep 2
@@ -85,6 +85,11 @@ fill_until_killed() {
 }
 
 curl -fsS -o /dev/null "$HEIMDALL/readyz" || die "Heimdall is not reachable on $HEIMDALL (run make up)"
+open_ref="$(curl -fsS "$HEIMDALL/api/v1/incidents?status=open" |
+  python3 -c 'import json, sys; print(" ".join(i["ref"] for i in json.load(sys.stdin) if i["namespace"] == "prod"))')"
+if [ -n "$open_ref" ]; then
+  die "$open_ref is still open, and new alerts would join it. Wait until it closes (make incidents), then run again."
+fi
 BEFORE="$(incident_refs)"
 STARTED=$SECONDS
 
@@ -104,7 +109,7 @@ ok "about 5 requests per second on POST /links"
 
 step "3/4" "fill Redis past its memory limit, $ROUNDS time(s)"
 for round in $(seq 1 "$ROUNDS"); do
-  info "round $round: writing 20 MB every 2 s"
+  info "round $round: writing 10 MB every 2 s, slow enough for Prometheus to see the climb"
   fill_until_killed
   sleep 5
   kubectl -n prod wait --for=condition=Ready pod/url-shortener-redis-0 --timeout=300s >/dev/null

@@ -1,6 +1,6 @@
 image:
   repository: url-shortener
-  tag: "0.2.0"
+  tag: "0.2.1"
   pullPolicy: IfNotPresent
 
 # Used only when autoscaling is disabled.

@@ -66,11 +66,11 @@ hadolint:
     - pip install --quiet -r requirements-dev.txt
     - ruff check .
     - ruff format --check .
-    - pytest -q --junitxml=report.xml
+    - pytest -q --junitxml="$CI_PROJECT_DIR/junit-$CI_JOB_NAME.xml"
   artifacts:
     when: always
     reports:
-      junit: $APP_DIR/report.xml
+      junit: junit-*.xml
 
 heimdall-tests:
   extends: .python-tests

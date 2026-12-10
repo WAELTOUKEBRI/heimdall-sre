@@ -54,5 +54,23 @@ class MetricsMiddleware(BaseHTTPMiddleware):
             LATENCY.labels(request.method, route).observe(time.perf_counter() - start)
 
 
+def init_error_series(app) -> None:
+    """Creates the 5xx series of every route at 0.
+
+    A counter series only appears with its first increment, and Prometheus cannot
+    compute a rate from a single sample: without this, the first burst of errors
+    after a deploy would be invisible to the error-rate alert.
+    """
+    for route in app.routes:
+        path = getattr(route, "path", None)
+        if path is None or path in EXCLUDED_PATHS:
+            continue
+        for method in getattr(route, "methods", None) or ():
+            if method == "HEAD":
+                continue
+            for status in ("500", "503"):
+                REQUESTS.labels(method, path, status)
+
+
 def metrics_response() -> Response:
     return Response(generate_latest(registry), media_type=CONTENT_TYPE_LATEST)

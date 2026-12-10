@@ -19,7 +19,7 @@ from fastapi import Depends, FastAPI, HTTPException
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
 
-from app.metrics import MetricsMiddleware, metrics_response
+from app.metrics import MetricsMiddleware, init_error_series, metrics_response
 
 MAX_URL_LENGTH = 2048
 CODE_BYTES = 5  # secrets.token_urlsafe(5) gives a 7-character code
@@ -98,3 +98,6 @@ def resolve_link(code: str, db: Redis):
     if url is None:
         raise HTTPException(status_code=404, detail="unknown code")
     return RedirectResponse(url, status_code=301)
+
+
+init_error_series(app)

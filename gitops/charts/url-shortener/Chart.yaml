@@ -3,4 +3,4 @@ name: url-shortener
 description: URL shortener (FastAPI + Redis) with hardened Kubernetes defaults, metrics and alerts
 type: application
 version: 0.2.0
-appVersion: "0.2.0"
+appVersion: "0.2.1"

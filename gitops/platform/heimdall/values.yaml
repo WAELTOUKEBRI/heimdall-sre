@@ -1,7 +1,7 @@
 # Heimdall in the lab: watches prod, published on node port 30400 (localhost:4000).
 image:
   repository: heimdall
-  tag: "0.1.0"
+  tag: "0.1.1"
 
 watchNamespaces:
   - prod

@@ -195,7 +195,9 @@ class EvidenceCollector:
 
     async def check_memory(self, ns: str) -> Finding | None:
         expr = (
-            f'max by (pod, container) (container_memory_working_set_bytes{{namespace="{ns}", container!=""}})'
+            # max_over_time keeps short peaks that a 30 s query step would miss.
+            "max by (pod, container) (max_over_time(container_memory_working_set_bytes"
+            f'{{namespace="{ns}", container!=""}}[1m]))'
             f" / on (pod, container) max by (pod, container) "
             f'(kube_pod_container_resource_limits{{namespace="{ns}", resource="memory"}})'
         )
@@ -441,7 +443,7 @@ class EvidenceCollector:
         latest = next((r for r in rows if not r["suspicious"]), None)
         summary = f"{len(rows)} error line(s) in the last {minutes} min"
         if latest:
-            summary += f", latest from {latest['pod']}: {latest['line'][:160]}"
+            summary += f", latest from {latest['pod']}: {latest['line'][:160].rstrip('.')}"
         return Finding(
             "log",
             "loki",

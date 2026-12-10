@@ -77,3 +77,10 @@ def test_unhandled_error_is_counted_as_500():
         main.app.dependency_overrides.clear()
     assert response.status_code == 500
     assert count("POST", "/links", "500") == before + 1
+
+
+def test_error_series_exist_before_any_error(client):
+    text = client.get("/metrics").text
+    assert 'http_requests_total{method="POST",route="/links",status="500"}' in text
+    assert 'http_requests_total{method="GET",route="/{code}",status="503"}' in text
+    assert 'route="/healthz",status="500"' not in text

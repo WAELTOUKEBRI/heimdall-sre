@@ -5,6 +5,7 @@
 rendered/
 *.tar
 report.xml
+junit-*.xml
 
 # Python
 .venv/

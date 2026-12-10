@@ -3,4 +3,4 @@ name: heimdall
 description: Heimdall, an AI SRE agent that reads the cluster and proposes fixes by pull request
 type: application
 version: 0.1.0
-appVersion: "0.1.0"
+appVersion: "0.1.1"

@@ -80,9 +80,29 @@ webhook_requires_token() {
     -H 'Content-Type: application/json' -d '{}')" = 401 ]
 }
 
-alertmanager_routes_to_heimdall() {
-  curl -fsS "http://127.0.0.1:$AM_PORT/api/v2/status" |
-    python3 -c 'import json, sys; c = json.load(sys.stdin)["config"]["original"]; sys.exit(0 if "heimdall.heimdall.svc" in c and "credentials_file" in c else 1)'
+# End-to-end route check: a probe alert for a namespace Heimdall does not watch is
+# posted to Alertmanager. Heimdall receives it and counts it as ignored, so the
+# route is proven without opening an incident.
+ignored_count() {
+  curl -fsS http://localhost:4000/metrics |
+    awk '/^heimdall_alerts_received_total\{outcome="ignored_namespace"\}/ { v = $2 } END { print v + 0 }'
+}
+
+send_probe_alert() {
+  local ends
+  ends="$(date -u -d '+2 min' +%Y-%m-%dT%H:%M:%SZ)"
+  curl -fsS -o /dev/null -X POST "http://127.0.0.1:$AM_PORT/api/v2/alerts" -H 'Content-Type: application/json' \
+    -d "[{\"labels\":{\"alertname\":\"HeimdallRouteProbe\",\"severity\":\"warning\",\"namespace\":\"verify-probe\"},\"annotations\":{\"summary\":\"make verify probe\"},\"endsAt\":\"$ends\"}]"
+}
+
+probe_reached_heimdall() {
+  [ "$(ignored_count)" -gt "$PROBE_BASELINE" ]
+}
+
+alerts_reach_heimdall() {
+  PROBE_BASELINE="$(ignored_count)"
+  retry 30 send_probe_alert || return 1
+  retry 90 probe_reached_heimdall
 }
 
 heimdall_scraped() {
@@ -117,7 +137,7 @@ check "Heimdall ready on :4000" curl -fsS -o /dev/null http://localhost:4000/rea
 check "webhook refuses calls without the token (401)" webhook_requires_token
 check "Heimdall metrics scraped by Prometheus" retry 90 heimdall_scraped
 port_forward monitoring kps-alertmanager "$AM_PORT" 9093
-check "Alertmanager sends warning and critical alerts to Heimdall" retry 60 alertmanager_routes_to_heimdall
+check "a probe alert travels Alertmanager -> Heimdall" alerts_reach_heimdall
 check "Heimdall can read pods and events in prod" can list pods -n prod
 check "Heimdall cannot read Secrets" cannot get secrets -n prod
 check "Heimdall cannot change workloads" cannot patch deployments -n prod

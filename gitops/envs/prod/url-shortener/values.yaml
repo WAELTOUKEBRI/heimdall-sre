@@ -4,7 +4,7 @@
 
 image:
   repository: url-shortener
-  tag: "0.2.0"
+  tag: "0.2.1"
 
 service:
   type: NodePort
