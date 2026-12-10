@@ -344,8 +344,10 @@
           "unit": "percentunit",
           "custom": {
             "lineWidth": 2,
-            "fillOpacity": 10
-          }
+            "fillOpacity": 10,
+            "axisSoftMax": 0.1
+          },
+          "min": 0
         },
         "overrides": []
       },
