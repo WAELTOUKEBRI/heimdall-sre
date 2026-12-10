@@ -24,7 +24,8 @@ ERROR_RATIO_THRESHOLD = 0.01
 LATENCY_THRESHOLD_SECONDS = 0.25
 MAX_SERIES = 5
 MAX_EVENTS = 10
-ERROR_LINE_REGEX = r"(?i)(error|exception|traceback|refused|timed? ?out|oomkill|killed|fatal|panic)"
+# "timed out", not "timeout": Redis notices like "coordinator timeout: 0ms" are not errors.
+ERROR_LINE_REGEX = r"(?i)(error|exception|traceback|refused|timed out|oomkill|killed|fatal|panic)"
 
 
 @dataclass
@@ -141,10 +142,9 @@ class EvidenceCollector:
 
     async def check_restarts(self, ns: str) -> Finding | None:
         minutes = int(self.window.total_seconds() // 60)
-        expr = (
-            f"sum by (pod, container) (increase(kube_pod_container_status_restarts_total"
-            f'{{namespace="{ns}"}}[{minutes}m])) > 0'
-        )
+        # max - min over the window: an exact count, where increase() would extrapolate.
+        sel = f'kube_pod_container_status_restarts_total{{namespace="{ns}"}}[{minutes}m]'
+        expr = f"max by (pod, container) (max_over_time({sel}) - min_over_time({sel})) > 0"
         series = await self.prometheus.instant(expr, self.clock())
         if not series:
             return None

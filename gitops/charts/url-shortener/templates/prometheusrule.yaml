@@ -64,7 +64,12 @@ spec:
             summary: A container was killed for exceeding its memory limit.
             description: '{{ "{{" }} $labels.pod {{ "}}" }}/{{ "{{" }} $labels.container {{ "}}" }} was OOMKilled in the last 10 minutes.'
         - alert: UrlShortenerRedisRestarting
-          expr: increase(kube_pod_container_status_restarts_total{namespace="{{ $ns }}", pod=~"{{ $redis }}-.*"}[10m]) > 2
+          # max - min counts restarts exactly; increase() extrapolates, so 2 restarts
+          # could read as 2.4 and fire an alert that says "more than twice".
+          expr: |
+            max_over_time(kube_pod_container_status_restarts_total{namespace="{{ $ns }}", pod=~"{{ $redis }}-.*"}[10m])
+              - min_over_time(kube_pod_container_status_restarts_total{namespace="{{ $ns }}", pod=~"{{ $redis }}-.*"}[10m])
+              > 2
           labels:
             severity: critical
             service: {{ $redis }}

@@ -84,7 +84,7 @@ def create_app(
         for client in clients.values():
             await client.aclose()
 
-    app = FastAPI(title="Heimdall", version="0.1.1", lifespan=lifespan)
+    app = FastAPI(title="Heimdall", version="0.1.2", lifespan=lifespan)
     app.state.service = service
 
     def require_token(authorization: Annotated[str | None, Header()] = None) -> None:
