@@ -30,7 +30,39 @@ prometheus:
         memory: 1500Mi
 
 alertmanager:
+  # Warning and critical alerts go to Heimdall. Meta-alerts (Watchdog, InfoInhibitor)
+  # and info alerts stay in Alertmanager: they never describe an incident.
+  # The chart's default inhibit rules are kept (lists not set here are not replaced).
+  config:
+    route:
+      group_by: ["namespace"]
+      group_wait: 10s
+      group_interval: 1m
+      repeat_interval: 4h
+      receiver: "null"
+      routes:
+        - receiver: "null"
+          matchers:
+            - alertname = "Watchdog"
+        - receiver: heimdall
+          matchers:
+            - severity =~ "warning|critical"
+    receivers:
+      - name: "null"
+      - name: heimdall
+        webhook_configs:
+          - url: http://heimdall.heimdall.svc.cluster.local:8080/api/v1/alerts
+            send_resolved: true
+            max_alerts: 100
+            http_config:
+              authorization:
+                type: Bearer
+                # Mounted from the heimdall-webhook Secret (alertmanagerSpec.secrets below).
+                credentials_file: /etc/alertmanager/secrets/heimdall-webhook/token
   alertmanagerSpec:
+    # Created by scripts/bootstrap.sh; the same token is given to Heimdall.
+    secrets:
+      - heimdall-webhook
     retention: 72h
     resources:
       requests:

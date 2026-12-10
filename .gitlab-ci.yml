@@ -1,7 +1,7 @@
 # CI for heimdall-sre. Runs on a self-hosted GitLab runner (Docker executor, privileged for dind).
 #   lint      shell, YAML and Dockerfile linters
-#   test      demo app tests and the Grafana dashboard JSON
-#   build     render every Helm chart with the lab values; build the demo image
+#   test      Heimdall and demo app tests, the Grafana dashboard JSON
+#   build     render every Helm chart with the lab values; build both images
 #   validate  Kubernetes schema validation of the rendered manifests
 #   security  secret scan of the full history, IaC misconfigurations, image CVEs
 # Every tool image is pinned to a version.
@@ -50,21 +50,19 @@ hadolint:
   stage: lint
   image: hadolint/hadolint:v2.16.1-debian
   script:
-    - hadolint --failure-threshold error demo/url-shortener/Dockerfile
+    - hadolint --failure-threshold error demo/url-shortener/Dockerfile services/heimdall/Dockerfile
 
 # ---------- test ----------
 
-demo-app-tests:
+.python-tests:
   stage: test
   image: python:3.12-slim
   needs: []
   cache:
-    key:
-      files: [demo/url-shortener/requirements-dev.txt]
+    key: pip-$CI_JOB_NAME
     paths: [.cache/pip]
   script:
-    - python -m json.tool gitops/platform/dashboards/url-shortener.json > /dev/null
-    - cd demo/url-shortener
+    - cd "$APP_DIR"
     - pip install --quiet -r requirements-dev.txt
     - ruff check .
     - ruff format --check .
@@ -72,7 +70,19 @@ demo-app-tests:
   artifacts:
     when: always
     reports:
-      junit: demo/url-shortener/report.xml
+      junit: $APP_DIR/report.xml
+
+heimdall-tests:
+  extends: .python-tests
+  variables:
+    APP_DIR: services/heimdall
+
+demo-app-tests:
+  extends: .python-tests
+  variables:
+    APP_DIR: demo/url-shortener
+  before_script:
+    - python -m json.tool gitops/platform/dashboards/url-shortener.json > /dev/null
 
 # ---------- build ----------
 
@@ -88,7 +98,7 @@ render-manifests:
     paths: [rendered/]
     expire_in: 1 week
 
-build-image:
+build-images:
   stage: build
   image: docker:27
   services:
@@ -96,11 +106,17 @@ build-image:
   needs: []
   variables:
     DOCKER_TLS_CERTDIR: "/certs"
+  parallel:
+    matrix:
+      - IMAGE: url-shortener
+        CONTEXT: demo/url-shortener
+      - IMAGE: heimdall
+        CONTEXT: services/heimdall
   script:
-    - docker build -t "url-shortener:$CI_COMMIT_SHORT_SHA" demo/url-shortener
-    - docker save "url-shortener:$CI_COMMIT_SHORT_SHA" -o image.tar
+    - docker build -t "$IMAGE:$CI_COMMIT_SHORT_SHA" "$CONTEXT"
+    - docker save "$IMAGE:$CI_COMMIT_SHORT_SHA" -o "$IMAGE.tar"
   artifacts:
-    paths: [image.tar]
+    paths: ["$IMAGE.tar"]
     expire_in: 1 day
 
 # ---------- validate ----------
@@ -140,9 +156,10 @@ trivy-config:
     key: trivy
     paths: [.cache/trivy]
   script:
-    # Our chart and Dockerfile: any HIGH or CRITICAL misconfiguration fails the pipeline.
+    # Our charts and Dockerfiles: any HIGH or CRITICAL misconfiguration fails the pipeline.
     - trivy config --severity HIGH,CRITICAL --exit-code 1 rendered/workload
     - trivy config --severity HIGH,CRITICAL --exit-code 1 demo/url-shortener
+    - trivy config --severity HIGH,CRITICAL --exit-code 1 services/heimdall
     # Upstream charts: reported for information only, they are not ours to fix.
     - trivy config --severity HIGH,CRITICAL --exit-code 0 rendered/platform
 
@@ -151,11 +168,15 @@ trivy-image:
   image:
     name: aquasec/trivy:0.76.2
     entrypoint: [""]
-  needs: [build-image]
+  needs: [build-images]
   cache:
     key: trivy
     paths: [.cache/trivy]
   script:
-    - trivy image --input image.tar --severity HIGH,CRITICAL --exit-code 0 --no-progress
-    # Fail on any CRITICAL vulnerability that already has a fix.
-    - trivy image --input image.tar --severity CRITICAL --ignore-unfixed --exit-code 1 --no-progress
+    - |
+      for archive in url-shortener.tar heimdall.tar; do
+        echo "== $archive"
+        trivy image --input "$archive" --severity HIGH,CRITICAL --exit-code 0 --no-progress
+        # Fail on any CRITICAL vulnerability that already has a fix.
+        trivy image --input "$archive" --severity CRITICAL --ignore-unfixed --exit-code 1 --no-progress
+      done

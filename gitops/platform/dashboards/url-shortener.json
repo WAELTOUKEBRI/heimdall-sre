@@ -212,7 +212,7 @@
     {
       "id": 4,
       "type": "stat",
-      "title": "Firing alerts (prod)",
+      "title": "Firing alerts (prod, warning and critical)",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -230,7 +230,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "count(ALERTS{namespace=\"prod\", alertstate=\"firing\"}) or vector(0)",
+          "expr": "count(ALERTS{namespace=\"prod\", alertstate=\"firing\", severity=~\"warning|critical\"}) or vector(0)",
           "instant": true
         }
       ],
@@ -335,7 +335,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(rate(http_requests_total{namespace=\"prod\", service=\"url-shortener-api\", status=~\"5..\"}[1m])) / sum(rate(http_requests_total{namespace=\"prod\", service=\"url-shortener-api\"}[1m]))",
+          "expr": "(sum(rate(http_requests_total{namespace=\"prod\", service=\"url-shortener-api\", status=~\"5..\"}[1m])) or vector(0)) / sum(rate(http_requests_total{namespace=\"prod\", service=\"url-shortener-api\"}[1m]))",
           "legendFormat": "5xx share"
         }
       ],

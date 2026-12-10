@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Builds the Heimdall lab on a local kind cluster, in seven steps:
-#   kind cluster -> demo image -> admin secrets -> Gitea -> GitOps repo -> Argo CD -> root app
+#   kind cluster -> images -> secrets -> Gitea -> GitOps repo -> Argo CD -> root app
 # This is the only imperative part of the lab: once the root app exists, Argo CD
 # deploys everything else from the GitOps repository in Gitea.
-# Safe to run again: each step checks what already exists.
+# Safe to run again, and the way to update a running lab: each step checks what
+# already exists, and step 5 pushes platform changes to Gitea as a new commit.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -13,7 +14,11 @@ source "$ROOT/scripts/lib.sh"
 source "$ROOT/platform/versions.env"
 
 CLUSTER="heimdall"
-DEMO_IMAGE="url-shortener:0.2.0"
+# image tag -> build context
+IMAGES=(
+  "url-shortener:0.2.0 demo/url-shortener"
+  "heimdall:0.1.0 services/heimdall"
+)
 GITEA_URL="http://localhost:3300"
 GITEA_USER="gitea_admin"
 GITOPS_ORG="heimdall"
@@ -23,6 +28,13 @@ SYNC_TIMEOUT="${SYNC_TIMEOUT:-900}"
 
 require docker kind kubectl helm git curl openssl python3
 docker info >/dev/null 2>&1 || die "Docker is not running"
+
+# kind shares the host's inotify limits. With the defaults (128 instances), the
+# kubelet cannot follow every log file and log shipping silently loses streams.
+if [ "$(cat /proc/sys/fs/inotify/max_user_instances 2>/dev/null || echo 0)" -lt 512 ]; then
+  warn "fs.inotify.max_user_instances is below 512: some pod logs will not reach Loki."
+  warn "Fix: sudo sysctl -w fs.inotify.max_user_instances=512 fs.inotify.max_user_watches=524288"
+fi
 
 # gitea_api <method> <path> [json]: calls the Gitea API as the admin user and
 # prints the HTTP status. Credentials go through curl's stdin config, not argv.
@@ -38,18 +50,49 @@ repo_is_empty() {
     python3 -c 'import json, sys; print(str(json.load(sys.stdin)["empty"]).lower())'
 }
 
-push_gitops_content() {
-  local tmp auth
+# gitea_push <dir> [git push options]: pushes main to the GitOps repository.
+# The auth header goes through the environment, so it never shows in ps.
+gitea_push() {
+  local dir=$1 auth
+  shift
+  auth="$(printf '%s:%s' "$GITEA_USER" "$GITEA_PASSWORD" | base64 | tr -d '\n')"
+  GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="Authorization: Basic $auth" \
+    git -C "$dir" push -q "$@" "$GITEA_URL/$GITOPS_ORG/$GITOPS_REPO.git" main
+}
+
+commit_all() { # <dir> <message>
+  git -C "$1" add -A
+  git -C "$1" -c user.name="Heimdall bootstrap" -c user.email="bootstrap@heimdall.local" commit -q -m "$2"
+}
+
+seed_gitops_repo() {
+  local tmp
   tmp="$(mktemp -d)"
   cp -R "$ROOT/gitops/." "$tmp/"
   git -C "$tmp" init -q -b main
+  commit_all "$tmp" "Initial GitOps state"
+  gitea_push "$tmp" --force
+  rm -rf "$tmp"
+}
+
+# Platform files come from this repository. envs/ is left alone: after the first
+# push it belongs to Gitea, where Heimdall's pull requests are merged.
+sync_gitops_platform() {
+  local tmp version
+  tmp="$(mktemp -d)"
+  git clone -q "$GITEA_URL/$GITOPS_ORG/$GITOPS_REPO.git" "$tmp"
+  find "$tmp" -mindepth 1 -maxdepth 1 ! -name .git ! -name envs -exec rm -rf {} +
+  find "$ROOT/gitops" -mindepth 1 -maxdepth 1 ! -name envs -exec cp -R {} "$tmp/" \;
   git -C "$tmp" add -A
-  git -C "$tmp" -c user.name="Heimdall bootstrap" -c user.email="bootstrap@heimdall.local" \
-    commit -q -m "Initial GitOps state"
-  auth="$(printf '%s:%s' "$GITEA_USER" "$GITEA_PASSWORD" | base64 | tr -d '\n')"
-  # The auth header is passed through the environment, so it never shows in ps.
-  GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="Authorization: Basic $auth" \
-    git -C "$tmp" push -q --force "$GITEA_URL/$GITOPS_ORG/$GITOPS_REPO.git" main
+  if git -C "$tmp" diff --cached --quiet; then
+    ok "platform files already up to date"
+  else
+    version="$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo local)"
+    git -C "$tmp" diff --cached --stat | tail -1 | sed 's/^ */  /'
+    commit_all "$tmp" "Sync platform from heimdall-sre $version"
+    gitea_push "$tmp"
+    ok "platform files pushed as a new commit (envs/ untouched)"
+  fi
   rm -rf "$tmp"
 }
 
@@ -79,17 +122,22 @@ else
 fi
 kubectl config use-context "kind-$CLUSTER" >/dev/null
 
-step "2/7" "demo image $DEMO_IMAGE"
-docker build --quiet -t "$DEMO_IMAGE" "$ROOT/demo/url-shortener" >/dev/null
-kind load docker-image "$DEMO_IMAGE" --name "$CLUSTER" >/dev/null
-ok "built and loaded into the cluster"
+step "2/7" "images"
+for entry in "${IMAGES[@]}"; do
+  read -r image context <<<"$entry"
+  docker build --quiet -t "$image" "$ROOT/$context" >/dev/null
+  kind load docker-image "$image" --name "$CLUSTER" >/dev/null
+  ok "$image built and loaded into the cluster"
+done
 
-step "3/7" "admin credentials"
-ensure_namespace gitea
-ensure_namespace monitoring
+step "3/7" "secrets"
+for ns in gitea monitoring heimdall; do ensure_namespace "$ns"; done
 GITEA_PASSWORD="$(ensure_secret gitea gitea-admin username "$GITEA_USER" password)"
 GRAFANA_PASSWORD="$(ensure_secret monitoring grafana-admin admin-user admin admin-password)"
-ok "secrets gitea/gitea-admin and monitoring/grafana-admin"
+ok "admin passwords: gitea/gitea-admin, monitoring/grafana-admin"
+# Alertmanager authenticates to Heimdall's webhook with this token.
+ensure_token heimdall-webhook token monitoring heimdall
+ok "webhook token: heimdall-webhook in monitoring and heimdall"
 
 step "4/7" "Gitea $GITEA_CHART_VERSION"
 helm repo add gitea-charts https://dl.gitea.com/charts/ --force-update >/dev/null
@@ -105,10 +153,10 @@ status="$(gitea_api POST "/orgs/$GITOPS_ORG/repos" \
   "{\"name\":\"$GITOPS_REPO\",\"private\":false,\"default_branch\":\"main\",\"description\":\"Desired state of the lab, applied by Argo CD\"}")"
 case "$status" in 201 | 409) ;; *) die "could not create the Gitea repository (HTTP $status)" ;; esac
 if [ "$(repo_is_empty)" = "true" ] || [ "${RESEED:-0}" = 1 ]; then
-  push_gitops_content
+  seed_gitops_repo
   ok "seeded from gitops/"
 else
-  ok "already has history, left as is (RESEED=1 overwrites it)"
+  sync_gitops_platform
 fi
 
 step "6/7" "Argo CD $ARGOCD_CHART_VERSION"
@@ -146,6 +194,7 @@ cat <<EOF
   Grafana    http://localhost:3000   (dashboard "Heimdall · url-shortener (prod)")
   Gitea      $GITEA_URL/$GITOPS_ORG/$GITOPS_REPO
   Demo API   http://localhost:8000
+  Heimdall   http://localhost:4000/api/v1/incidents
 
   Passwords: make creds   (saved in .secrets/credentials.env, never committed)
   Checks:    make verify

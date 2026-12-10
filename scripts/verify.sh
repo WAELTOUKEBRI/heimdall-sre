@@ -4,6 +4,7 @@
 #   Workload:    API and Redis are ready, the smoke test passes through the NodePort
 #   Metrics:     Prometheus scrapes both API replicas and has loaded the alert rules
 #   Logs:        Loki has received logs from the prod namespace
+#   Heimdall:    ready, webhook protected, alerts routed to it, read-only access
 #   Consoles:    Argo CD, Grafana and Gitea answer
 set -euo pipefail
 
@@ -16,6 +17,8 @@ trap stop_port_forwards EXIT
 
 PROM_PORT=19090
 LOKI_PORT=13100
+AM_PORT=19093
+HEIMDALL_SA="system:serviceaccount:heimdall:heimdall"
 FAILURES=0
 
 check() {
@@ -72,6 +75,24 @@ loki_has_events() {
     python3 -c 'import json, sys; r = json.load(sys.stdin)["data"]["result"]; sys.exit(0 if r and float(r[0]["value"][1]) > 0 else 1)'
 }
 
+webhook_requires_token() {
+  [ "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://localhost:4000/api/v1/alerts \
+    -H 'Content-Type: application/json' -d '{}')" = 401 ]
+}
+
+alertmanager_routes_to_heimdall() {
+  curl -fsS "http://127.0.0.1:$AM_PORT/api/v2/status" |
+    python3 -c 'import json, sys; c = json.load(sys.stdin)["config"]["original"]; sys.exit(0 if "heimdall.heimdall.svc" in c and "credentials_file" in c else 1)'
+}
+
+heimdall_scraped() {
+  prom_query 'sum(up{namespace="heimdall"})' |
+    python3 -c 'import json, sys; r = json.load(sys.stdin)["data"]["result"]; sys.exit(0 if r and float(r[0]["value"][1]) >= 1 else 1)'
+}
+
+can() { kubectl auth can-i "$@" --as="$HEIMDALL_SA" >/dev/null 2>&1; }
+cannot() { ! can "$@"; }
+
 step "GitOps" "Argo CD applications"
 check "all applications Synced and Healthy" all_apps_healthy
 
@@ -90,6 +111,18 @@ step "Logs" "Loki"
 port_forward monitoring loki-gateway "$LOKI_PORT" 80
 check "logs from namespace prod received" retry 120 loki_has_prod_logs
 check "Kubernetes events received" retry 120 loki_has_events
+
+step "Heimdall" "the agent"
+check "Heimdall ready on :4000" curl -fsS -o /dev/null http://localhost:4000/readyz
+check "webhook refuses calls without the token (401)" webhook_requires_token
+check "Heimdall metrics scraped by Prometheus" retry 90 heimdall_scraped
+port_forward monitoring kps-alertmanager "$AM_PORT" 9093
+check "Alertmanager sends warning and critical alerts to Heimdall" retry 60 alertmanager_routes_to_heimdall
+check "Heimdall can read pods and events in prod" can list pods -n prod
+check "Heimdall cannot read Secrets" cannot get secrets -n prod
+check "Heimdall cannot change workloads" cannot patch deployments -n prod
+check "Heimdall cannot delete pods" cannot delete pods -n prod
+check "Heimdall cannot read other namespaces" cannot list pods -n monitoring
 
 step "Consoles" "web interfaces"
 check "Argo CD answers on :8080" curl -fsS -o /dev/null http://localhost:8080/healthz

@@ -1,0 +1,126 @@
+"""Data models: the Alertmanager webhook payload, and Heimdall's incidents and evidence."""
+
+from datetime import datetime
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field
+
+SEVERITY_RANK = {"none": 0, "info": 1, "warning": 2, "critical": 3}
+
+
+# ---------- Alertmanager webhook (payload version 4) ----------
+
+
+class AlertmanagerAlert(BaseModel):
+    status: Literal["firing", "resolved"]
+    labels: dict[str, str]
+    annotations: dict[str, str] = Field(default_factory=dict)
+    startsAt: datetime
+    endsAt: datetime | None = None
+    generatorURL: str = ""
+    fingerprint: str
+
+
+class AlertmanagerPayload(BaseModel):
+    version: str
+    groupKey: str
+    status: Literal["firing", "resolved"]
+    receiver: str
+    groupLabels: dict[str, str] = Field(default_factory=dict)
+    commonLabels: dict[str, str] = Field(default_factory=dict)
+    commonAnnotations: dict[str, str] = Field(default_factory=dict)
+    externalURL: str = ""
+    alerts: list[AlertmanagerAlert] = Field(max_length=500)
+    truncatedAlerts: int = 0
+
+
+# ---------- Heimdall ----------
+
+EvidenceKind = Literal["metric", "log", "event", "resource"]
+EvidenceSource = Literal["prometheus", "loki", "kubernetes"]
+
+
+class Evidence(BaseModel):
+    """One fact the diagnosis may cite, as E1, E2... Every claim must point to one."""
+
+    id: str
+    kind: EvidenceKind
+    source: EvidenceSource
+    title: str
+    query: str
+    summary: str
+    data: Any = None
+    suspicious: bool = False
+    collected_at: datetime
+
+
+class IncidentAlert(BaseModel):
+    fingerprint: str
+    alertname: str
+    severity: str
+    status: Literal["firing", "resolved"]
+    summary: str = ""
+    description: str = ""
+    labels: dict[str, str]
+    starts_at: datetime
+    ends_at: datetime | None = None
+
+
+class TimelineEntry(BaseModel):
+    at: datetime
+    kind: Literal["alert", "evidence", "status"]
+    message: str
+
+
+class Incident(BaseModel):
+    id: int | None = None
+    namespace: str
+    title: str
+    severity: str
+    status: Literal["open", "resolved"] = "open"
+    opened_at: datetime
+    resolved_at: datetime | None = None
+    alerts: list[IncidentAlert] = Field(default_factory=list)
+    evidence: list[Evidence] = Field(default_factory=list)
+    evidence_status: Literal["pending", "complete", "partial", "failed"] = "pending"
+    evidence_errors: list[str] = Field(default_factory=list)
+    timeline: list[TimelineEntry] = Field(default_factory=list)
+
+    @property
+    def ref(self) -> str:
+        return f"INC-{self.id:04d}" if self.id is not None else "INC-new"
+
+    def firing_alerts(self) -> list[IncidentAlert]:
+        return [a for a in self.alerts if a.status == "firing"]
+
+
+class IncidentSummary(BaseModel):
+    ref: str
+    namespace: str
+    title: str
+    severity: str
+    status: str
+    opened_at: datetime
+    resolved_at: datetime | None
+    alerts_firing: int
+    alerts_total: int
+    evidence_count: int
+    evidence_status: str
+    suspicious_evidence: int
+
+    @classmethod
+    def of(cls, incident: Incident) -> "IncidentSummary":
+        return cls(
+            ref=incident.ref,
+            namespace=incident.namespace,
+            title=incident.title,
+            severity=incident.severity,
+            status=incident.status,
+            opened_at=incident.opened_at,
+            resolved_at=incident.resolved_at,
+            alerts_firing=len(incident.firing_alerts()),
+            alerts_total=len(incident.alerts),
+            evidence_count=len(incident.evidence),
+            evidence_status=incident.evidence_status,
+            suspicious_evidence=sum(1 for e in incident.evidence if e.suspicious),
+        )

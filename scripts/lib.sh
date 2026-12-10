@@ -98,3 +98,30 @@ app_states() {
     -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.status.sync.status}{" "}{.status.health.status}{"\n"}{end}' \
     2>/dev/null
 }
+
+# ensure_token <secret> <key> <namespace>...: one random token, stored in a Secret
+# of the same name in every namespace given. An existing token is kept, so
+# running the bootstrap again never breaks a running pair of services.
+ensure_token() {
+  local name=$1 key=$2 token="" ns
+  shift 2
+  for ns in "$@"; do
+    if kubectl -n "$ns" get secret "$name" >/dev/null 2>&1; then
+      token="$(kubectl -n "$ns" get secret "$name" -o "jsonpath={.data.$key}" | base64 -d)"
+      break
+    fi
+  done
+  [ -n "$token" ] || token="$(openssl rand -hex 32)"
+  for ns in "$@"; do
+    kubectl apply -f - >/dev/null <<YAML
+apiVersion: v1
+kind: Secret
+metadata:
+  name: $name
+  namespace: $ns
+type: Opaque
+stringData:
+  $key: "$token"
+YAML
+  done
+}

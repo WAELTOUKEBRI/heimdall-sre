@@ -3,7 +3,7 @@
 
 # CI output
 rendered/
-image.tar
+*.tar
 report.xml
 
 # Python

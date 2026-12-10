@@ -10,8 +10,9 @@ service is healthy again.
 The AI never writes to the cluster. Every change goes through Git, policy checks
 and a human review.
 
-> **Status: step 1 of 6, the platform base:** a GitOps-managed cluster with monitoring,
-> logs and an instrumented demo workload. The Heimdall agent comes next.
+> **Status: step 2 of 6.** The platform runs, and Heimdall turns alerts into incidents
+> backed by numbered evidence from metrics, logs and the Kubernetes API. Diagnosis
+> (step 3) and pull requests (step 4) come next.
 
 ## Design principles
 
@@ -36,12 +37,15 @@ flowchart LR
     argocd -->|deploys| app["url-shortener<br/>API + Redis"]
     argocd -->|deploys| mon["Prometheus<br/>Alertmanager<br/>Grafana"]
     argocd -->|deploys| logs["Loki + Alloy"]
+    argocd -->|deploys| heimdall["Heimdall<br/>read-only"]
     app -->|/metrics| mon
     app -->|pod logs, events| logs
+    mon -->|webhook, bearer token| heimdall
+    heimdall -->|PromQL| mon
+    heimdall -->|LogQL| logs
+    heimdall -->|pods, events| k8s["Kubernetes API"]
   end
-  heimdall["Heimdall agent<br/>(step 2 to 4)"] -. reads .-> mon
-  heimdall -. reads .-> logs
-  heimdall -. pull request .-> gitea
+  heimdall -. pull request, step 4 .-> gitea
   human(["SRE"]) -->|approves| gitea
 ```
 
@@ -62,6 +66,41 @@ The demo workload exposes request and latency metrics per route. Its chart ships
 ServiceMonitor, SLO alert rules (5xx ratio, p95 latency, unavailable replicas,
 OOMKilled containers, Redis restarts) and a Grafana dashboard.
 
+## What step 2 delivers: Heimdall gathers the evidence
+
+Alertmanager sends every **warning** and **critical** alert to Heimdall's webhook.
+Meta-alerts such as `Watchdog` and `InfoInhibitor`, and info alerts, never reach it.
+
+1. **Incident.** Alerts of a namespace join one open incident, which closes when all
+   of them have resolved. A new symptom triggers a fresh collection.
+2. **Evidence.** Eleven read-only checks run in parallel and keep only what shows a
+   problem, numbered E1, E2... so a diagnosis can cite them:
+   - Prometheus: container restarts, last termination reason (OOMKilled...), memory
+     against limit, CPU throttling, unavailable replicas, 5xx ratio, p95 latency
+   - Kubernetes API: pods not ready or restarting, recent warning events
+   - Loki: recent error lines, and a scan for text written to manipulate an AI model
+3. **Resilience.** A backend that is down costs its own checks only: the incident is
+   marked `partial` and lists what failed.
+
+### Security model
+
+| Control | How |
+|---|---|
+| Read-only access | A Role in each watched namespace: get, list and watch on pods, events, workloads. No Secrets, no ConfigMaps, no pod logs, no write verb. `make verify` proves it with `kubectl auth can-i`. |
+| Authenticated webhook | Bearer token generated at bootstrap, compared in constant time, given to Alertmanager as a mounted file |
+| Network policy | In: the API port only. Out: DNS, Prometheus, Loki and the Kubernetes API, nothing else |
+| Untrusted logs | Log lines and event messages are stripped of control characters and capped; lines that read like instructions (also URL-encoded) are flagged and kept as quarantined data |
+| Hardened pod | Non-root, read-only root filesystem, no capabilities, seccomp `RuntimeDefault` |
+
+### Heimdall API
+
+| Endpoint | |
+|---|---|
+| `POST /api/v1/alerts` | Alertmanager webhook (bearer token) |
+| `GET /api/v1/incidents` | Latest incidents, `?status=open` or `resolved` |
+| `GET /api/v1/incidents/INC-0001` | Alerts, evidence and timeline of one incident |
+| `GET /metrics` | Heimdall's own metrics: alerts received, collection time, source errors, quarantined lines |
+
 ## Quick start
 
 Requirements: Docker, about 8 GB of free memory, and `make`, `git`, `curl`,
@@ -71,6 +110,7 @@ Requirements: Docker, about 8 GB of free memory, and `make`, `git`, `curl`,
 make tools    # kind, kubectl and helm at pinned versions, checksums verified
 make up       # about 10 minutes on the first run
 make verify   # end-to-end checks
+make demo     # break Redis on purpose and watch Heimdall open an incident
 make creds    # generated passwords (stored in .secrets/, never committed)
 ```
 
@@ -80,12 +120,36 @@ make creds    # generated passwords (stored in .secrets/, never committed)
 | Grafana | http://localhost:3000 |
 | Gitea (GitOps repo) | http://localhost:3300/heimdall/gitops |
 | Demo API | http://localhost:8000 |
+| Heimdall API | http://localhost:4000/api/v1/incidents |
 
-`make down` deletes the cluster.
+`make down` deletes the cluster. To update a running lab after a `git pull`, run
+`make up` again: it rebuilds the images and pushes the platform changes to Gitea as a
+new commit, leaving `envs/` (where fixes are merged) untouched.
 
 `make verify` checks that every Argo CD application is synced and healthy, that the
 smoke test passes through the NodePort, that Prometheus scrapes both API replicas and
-has loaded the alert rules, and that Loki receives logs and Kubernetes events.
+has loaded the alert rules, that Loki receives logs and Kubernetes events, and that
+Heimdall is ready, protected, wired to Alertmanager and limited to read-only access.
+
+`make demo` writes an instruction-like line into the API logs, adds light traffic,
+then fills Redis past its 256Mi limit until the kernel kills it, three times. It
+prints the incident Heimdall opened, with its evidence: restarts, `OOMKilled`, memory
+at 100 % of the limit, 5xx errors, warning events, error logs, and the quarantined
+log line.
+
+### Troubleshooting
+
+**Logs show `failed to create fsnotify watcher: too many open files`.** kind shares
+the host's inotify limits, and the default (128 instances) is too low: the kubelet
+cannot follow every log file, so some log streams never reach Loki. Raise the limits
+and make them permanent:
+
+```bash
+sudo sysctl -w fs.inotify.max_user_instances=512 fs.inotify.max_user_watches=524288
+printf 'fs.inotify.max_user_instances = 512\nfs.inotify.max_user_watches = 524288\n' \
+  | sudo tee /etc/sysctl.d/99-kind.conf
+kubectl -n monitoring rollout restart deployment/alloy
+```
 
 ## Repository layout
 
@@ -94,10 +158,11 @@ platform/          bootstrap-time config: kind, Gitea, Argo CD, pinned versions
 gitops/            desired state, pushed to the in-cluster Gitea and synced by Argo CD
   apps/            one Argo CD Application per component
   platform/        values for the monitoring stack, Grafana dashboards
-  charts/          url-shortener Helm chart
+  charts/          Helm charts: url-shortener, heimdall
   envs/prod/       production values: the file Heimdall will propose changes to
+services/heimdall/ the agent: FastAPI, evidence collector, incident store, tests
 demo/              url-shortener source code and tests
-scripts/           install-tools, bootstrap, verify; CI helpers
+scripts/           install-tools, bootstrap, verify, demo-incident; CI helpers
 ```
 
 ## CI
@@ -105,17 +170,17 @@ scripts/           install-tools, bootstrap, verify; CI helpers
 GitLab CI on a self-hosted runner:
 
 - **lint**: ShellCheck, yamllint, Hadolint
-- **test**: demo app tests (pytest, ruff), dashboard JSON check
-- **build**: every Helm chart rendered with the lab values; demo image build
+- **test**: Heimdall and demo app tests (pytest, ruff), dashboard JSON check
+- **build**: every Helm chart rendered with the lab values; both images built
 - **validate**: kubeconform on the rendered manifests, CRDs included
-- **security**: Gitleaks on the full history, Trivy on the manifests, the Dockerfile and the image
+- **security**: Gitleaks on the full history, Trivy on the manifests, the Dockerfiles and the images
 
 ## Roadmap
 
 | Step | Scope | Status |
 |---|---|---|
 | 1 | Platform base: kind, Gitea, Argo CD, monitoring, logs, demo workload, CI | Done |
-| 2 | Evidence collection: Alertmanager webhook, PromQL, LogQL and events, incident store | |
+| 2 | Evidence collection: Alertmanager webhook, PromQL, LogQL and events, incident store | In progress |
 | 3 | Diagnosis: rules and a local LLM with structured, evidence-cited output | |
 | 4 | Remediation: policy-checked patch, pull request, post-sync verification, rollback | |
 | 5 | Chaos Lab and benchmark, web console | |

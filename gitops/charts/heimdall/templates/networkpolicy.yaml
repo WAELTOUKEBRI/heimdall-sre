@@ -1,0 +1,43 @@
+# In: the API port only (Alertmanager webhooks, the console).
+# Out: cluster DNS, Prometheus and Loki in the monitoring namespace, and the
+# Kubernetes API server. Nothing else, so a compromised agent cannot call out.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "heimdall.fullname" . }}
+  labels:
+    {{- include "heimdall.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "heimdall.selector" . | nindent 6 }}
+  policyTypes: ["Ingress", "Egress"]
+  ingress:
+    - ports:
+        - port: 8080
+          protocol: TCP
+  egress:
+    - to:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.monitoringNamespace }}
+      ports:
+        - port: 9090 # Prometheus
+          protocol: TCP
+        - port: 8080 # Loki gateway
+          protocol: TCP
+    - ports:
+        - port: 443 # Kubernetes API (service)
+          protocol: TCP
+        - port: 6443 # Kubernetes API (server)
+          protocol: TCP

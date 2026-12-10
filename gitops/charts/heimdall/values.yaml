@@ -1,0 +1,40 @@
+image:
+  repository: heimdall
+  tag: "0.1.0"
+  pullPolicy: IfNotPresent
+
+# Namespaces Heimdall investigates. It gets read-only access to these only.
+watchNamespaces:
+  - prod
+
+prometheusUrl: http://kps-prometheus.monitoring.svc.cluster.local:9090
+lokiUrl: http://loki-gateway.monitoring.svc.cluster.local
+# Namespace of Prometheus, Alertmanager and Loki, for the network policy.
+monitoringNamespace: monitoring
+evidenceWindowMinutes: 15
+
+# Secret holding the bearer token Alertmanager sends with each webhook call.
+webhookSecret:
+  name: heimdall-webhook
+  key: token
+
+service:
+  type: ClusterIP
+  port: 8080
+  # Only used when type is NodePort.
+  nodePort: null
+
+persistence:
+  size: 1Gi
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 96Mi
+  limits:
+    cpu: 500m
+    memory: 256Mi
+
+serviceMonitor:
+  enabled: false
+  interval: 30s

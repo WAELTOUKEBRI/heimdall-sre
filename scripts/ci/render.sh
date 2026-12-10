@@ -1,7 +1,7 @@
 #!/bin/sh
 # Renders every Helm chart of the lab with the exact values used in the cluster,
 # so the next CI jobs validate the manifests Argo CD will apply.
-#   rendered/workload/  our own chart (url-shortener): must pass every check
+#   rendered/workload/  our own charts (url-shortener, heimdall): must pass every check
 #   rendered/platform/  upstream charts with our values
 #   rendered/argocd/    the Argo CD Applications themselves
 # POSIX sh: the alpine/helm image has no bash.
@@ -27,10 +27,14 @@ helm repo add grafana-community https://grafana-community.github.io/helm-charts 
 helm repo add metrics-server https://kubernetes-sigs.github.io/metrics-server/ >/dev/null
 helm repo update >/dev/null
 
-echo "== url-shortener (local chart)"
-helm lint --strict gitops/charts/url-shortener --values gitops/envs/prod/url-shortener/values.yaml
-helm template url-shortener gitops/charts/url-shortener --namespace prod \
-  --values gitops/envs/prod/url-shortener/values.yaml >"$OUT/workload/url-shortener.yaml"
+local_chart() { # <release> <chart dir> <namespace> <values>
+  echo "== $1 (local chart)"
+  helm lint --strict "$2" --values "$4"
+  helm template "$1" "$2" --namespace "$3" --values "$4" >"$OUT/workload/$1.yaml"
+}
+
+local_chart url-shortener gitops/charts/url-shortener prod gitops/envs/prod/url-shortener/values.yaml
+local_chart heimdall gitops/charts/heimdall heimdall gitops/platform/heimdall/values.yaml
 
 render() { # <release> <chart> <version> <namespace> <values>
   echo "== $1: $2 $3"
