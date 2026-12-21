@@ -17,7 +17,7 @@ CLUSTER="heimdall"
 # image tag -> build context
 IMAGES=(
   "url-shortener:0.2.1 demo/url-shortener"
-  "heimdall:0.2.1 services/heimdall"
+  "heimdall:0.3.0 services/heimdall"
 )
 GITEA_URL="http://localhost:3300"
 GITEA_USER="gitea_admin"

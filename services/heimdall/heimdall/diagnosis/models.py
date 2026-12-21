@@ -66,7 +66,9 @@ class Diagnosis(Proposal):
     prompt_tokens: int | None = None
     output_tokens: int | None = None
     created_at: datetime
-    # Set on an LLM diagnosis: does the rules engine reach the same action?
+    # What the rules engine proposes (action and target), on every diagnosis; on an LLM
+    # diagnosis, whether it is the same action.
+    rules_action: str | None = None
     rules_agree: bool | None = None
     second_opinion: str | None = None
     # Set when the LLM answer was refused and the rules diagnosis replaced it: why, and

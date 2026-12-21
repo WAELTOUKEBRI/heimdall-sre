@@ -4,6 +4,7 @@
     GET  /api/v1/incidents                   latest incidents, newest first
     GET  /api/v1/incidents/{ref}             one incident: alerts, evidence, diagnosis, timeline
     POST /api/v1/incidents/{ref}/diagnose    run the diagnosis again (bearer token)
+    POST /api/v1/incidents/{ref}/close       close an open incident by hand (bearer token)
     GET  /api/v1/llm                         is the local model reachable and pulled?
     GET  /api/v1/remediation                 can Heimdall open pull requests on the GitOps repo?
     GET  /healthz, /readyz, /metrics
@@ -20,7 +21,7 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 import httpx
-from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query
+from fastapi import BackgroundTasks, Body, Depends, FastAPI, Header, HTTPException, Query
 from fastapi.responses import JSONResponse, Response
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
@@ -136,7 +137,7 @@ def create_app(
         for client in clients.values():
             await client.aclose()
 
-    app = FastAPI(title="Heimdall", version="0.2.1", lifespan=lifespan)
+    app = FastAPI(title="Heimdall", version="0.3.0", lifespan=lifespan)
     app.state.service = service
 
     def require_token(authorization: Annotated[str | None, Header()] = None) -> None:
@@ -194,6 +195,15 @@ def create_app(
             raise HTTPException(status_code=404, detail="unknown incident")
         background.add_task(service.diagnose, incident.id, True)
         return {"incident": incident.ref, "diagnosing": True}
+
+    @app.post("/api/v1/incidents/{ref}/close", dependencies=[Depends(require_token)])
+    def close_incident(
+        ref: str, reason: Annotated[str, Body(embed=True, max_length=200)] = "no reason given"
+    ):
+        incident = service.close(_parse_ref(ref), reason)
+        if incident is None:
+            raise HTTPException(status_code=404, detail="unknown incident")
+        return {"incident": incident.ref, "status": incident.status}
 
     @app.get("/api/v1/llm")
     async def llm_status():

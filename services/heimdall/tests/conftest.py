@@ -68,7 +68,7 @@ class FakeCluster:
         if "increase(http_requests_total" in expr:
             return "vector", [_vector({}, 41.6)]
         if "restarts_total" in expr:
-            return "vector", [_vector(REDIS, 3)]
+            return "matrix", [_matrix(REDIS, [0, 1, 2, 3])]
         if "last_terminated_reason" in expr:
             return "vector", [_vector({**REDIS, "reason": "OOMKilled"}, 1)]
         if "working_set" in expr:

@@ -282,6 +282,52 @@ The verification watches the symptom that was diagnosed, for a few minutes: it c
 miss a slower regression, and it does not prove the change was the best one. It
 answers one question, whether the merged change stopped what the incident was about.
 
+## Step 5, first half: the Chaos Lab measures Heimdall
+
+`make benchmark` injects known faults, one at a time, and scores Heimdall's answers
+against what the fault really was. Each run starts from a quiet lab, so the evidence
+is the fault's own: no open incident, no alert and no warning event in `prod` within
+the 15-minute evidence window, no pod carrying an earlier fault, every pod older than
+the 5-minute rate windows. It then injects the fault, waits for the incident, the
+diagnosis and the pull request decision, scores them, and cleans up: the pull request
+is closed unmerged, the fault removed, the incident closed.
+
+| Scenario | The fault | Right answer |
+|---|---|---|
+| `false-alarm` | An alert claims high latency on a healthy service | No change proposed |
+| `redis-oom` | Redis filled past its memory limit until killed, twice, under traffic | Raise the memory limit of `url-shortener-redis/redis` |
+| `api-memory-too-low` | A commit sets the API memory limit to 32Mi: new pods are OOMKilled on start | Raise the memory limit of `url-shortener-api/api`, 32Mi to 64Mi |
+| `bad-image` | A commit deploys an image tag that does not exist | Roll `url-shortener-api` back to the previous tag |
+
+Two of the faults arrive by a commit on the GitOps repository, as most real incidents
+do; the false alarm checks that Heimdall does not invent a fix. Each run answers four
+questions (`chaos/scoring.py`): did the model propose the right action and target
+(its answer counts even when the checks refused it), did the rules engine, is the
+diagnosis Heimdall kept right, and is the pull request right (or absent, for the false
+alarm). Every run goes to `chaos/results.jsonl`, and `docs/benchmark.md` lists them
+all, failures included.
+
+```bash
+make chaos                      # the scenarios
+make chaos SCENARIO=bad-image   # one run
+make benchmark RUNS=3           # every scenario three times: about five hours, mostly waiting
+make benchmark-report           # docs/benchmark.md again from chaos/results.jsonl
+```
+
+The Chaos Lab acts as an operator: kubectl, the Gitea admin, Heimdall's API. Heimdall
+gets no extra access for it.
+
+It found problems on both sides. In Heimdall and the alerts: a StatefulSet pod
+recreated under the same name restarts its counter at 0, which `max - min` read as
+restarts, in the evidence and in the Redis alert; and nothing alerted on a container
+that cannot start while the old pods keep serving. In the benchmark itself, on its
+first run: recreating every pod before each run added start-up CPU throttling and
+autoscaler warnings that the next diagnosis then read as evidence (the model was
+misled once, the rules engine twice); the traffic generator stopped on a timeout;
+and the new alert restarted its one-minute wait each time the waiting reason flipped
+between `ErrImagePull` and `ImagePullBackOff`. All fixed. That first run is kept in
+`chaos/first-run.jsonl`; `docs/benchmark.md` reports the runs made since.
+
 ### Security model
 
 | Control | How |
@@ -304,6 +350,7 @@ answers one question, whether the merged change stopped what the incident was ab
 | `GET /api/v1/incidents` | Latest incidents, `?status=open` or `resolved` |
 | `GET /api/v1/incidents/INC-0001` | Alerts, evidence, diagnosis and timeline of one incident |
 | `POST /api/v1/incidents/INC-0001/diagnose` | Run the diagnosis again (bearer token), also `make diagnose REF=INC-0001` |
+| `POST /api/v1/incidents/INC-0001/close` | Close an open incident by hand (bearer token), used by the Chaos Lab |
 | `GET /api/v1/llm` | Is the model reachable, and pulled? |
 | `GET /api/v1/remediation` | Can Heimdall open pull requests: bot, permissions, catalogued targets |
 | `GET /metrics` | Heimdall's own metrics: alerts received, collection time, source errors, quarantined lines, LLM calls by outcome, answer time, tokens, agreement with the rules, remediation steps |
@@ -388,6 +435,7 @@ services/heimdall/ the agent: FastAPI, evidence collector, diagnosis (prompt, LL
                    answer checks, rules engine), remediation (policy, YAML edit, Gitea,
                    follow-up), incident store, tests
 demo/              url-shortener source code and tests
+chaos/             Chaos Lab: scenarios, scoring, results.jsonl (docs/benchmark.md)
 scripts/           install-tools, bootstrap, llm-relay, verify, demo-incident,
                    demo-verify, diagnose; CI helpers
 ```
@@ -397,7 +445,7 @@ scripts/           install-tools, bootstrap, llm-relay, verify, demo-incident,
 GitLab CI on a self-hosted runner:
 
 - **lint**: ShellCheck, yamllint, Hadolint
-- **test**: Heimdall and demo app tests (pytest, ruff), dashboard JSON check
+- **test**: Heimdall, Chaos Lab and demo app tests (pytest, ruff), dashboard JSON check
 - **build**: every Helm chart rendered with the lab values; both images built
 - **validate**: kubeconform on the rendered manifests, CRDs included
 - **security**: Gitleaks on the full history, Trivy on the manifests, the Dockerfiles and the images
@@ -410,5 +458,5 @@ GitLab CI on a self-hosted runner:
 | 2 | Evidence collection: Alertmanager webhook, PromQL, LogQL and events, incident store | Done |
 | 3 | Diagnosis: rules and a local LLM with structured, evidence-cited output | Done |
 | 4 | Remediation: policy-checked patch, pull request, post-sync verification, rollback | Done |
-| 5 | Chaos Lab and benchmark, web console | Next |
+| 5 | Chaos Lab and benchmark, web console | Chaos Lab done, console next |
 | 6 | Demo video and write-up | |

@@ -337,6 +337,19 @@ class IncidentService:
             except Exception:  # never let the loop die: log and carry on
                 log.exception("remediation follow-up failed")
 
+    def close(self, incident_id: int, reason: str) -> Incident | None:
+        """Closes an open incident by hand, for instance at the end of a Chaos Lab run."""
+        incident = self.store.get(incident_id)
+        if incident is None or incident.status != "open":
+            return incident
+        now = self.clock()
+        incident.status = "resolved"
+        incident.resolved_at = now
+        incident.timeline.append(TimelineEntry(at=now, kind="status", message=f"Closed by hand: {reason}"))
+        self.store.save(incident)
+        metrics.INCIDENTS_OPEN.set(self.store.count_open())
+        return incident
+
     # ---------- periodic refresh while the incident is open ----------
 
     def _start_refresh(self, incident_id: int) -> None:

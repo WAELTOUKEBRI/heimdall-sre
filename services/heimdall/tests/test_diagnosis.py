@@ -170,3 +170,36 @@ def test_evidence_ids_do_not_shift_when_a_finding_appears(client, cluster):
     client.portal.call(client.app.state.service.refresh, 1)
     after = {e["check"]: e["id"] for e in client.get("/api/v1/incidents/INC-0001").json()["evidence"]}
     assert after == {**before, "memory": "E9"}
+
+
+def test_a_rules_diagnosis_names_its_own_action(client):
+    client.post("/api/v1/alerts", json=payload(alert()), headers=auth())
+    by_rules = client.get("/api/v1/incidents/INC-0001").json()["diagnosis"]
+    assert by_rules["rules_action"] == "raise_memory_limit url-shortener-redis/redis"
+
+
+def test_an_llm_diagnosis_says_what_the_rules_propose(llm_client):
+    llm_client.post("/api/v1/alerts", json=payload(alert()), headers=auth())
+    by_llm = llm_client.get("/api/v1/incidents/INC-0001").json()["diagnosis"]
+    assert by_llm["source"] == "llm"
+    assert by_llm["rules_action"] == "raise_memory_limit url-shortener-redis/redis"
+
+
+def test_close_an_incident_by_hand(client):
+    client.post("/api/v1/alerts", json=payload(alert()), headers=auth())
+    assert client.post("/api/v1/incidents/INC-0001/close").status_code == 401
+    assert client.post("/api/v1/incidents/INC-0009/close", headers=auth()).status_code == 404
+
+    response = client.post(
+        "/api/v1/incidents/INC-0001/close", json={"reason": "Chaos Lab run over"}, headers=auth()
+    )
+    assert response.json() == {"incident": "INC-0001", "status": "resolved"}
+    data = client.get("/api/v1/incidents/INC-0001").json()
+    assert data["status"] == "resolved"
+    assert data["timeline"][-1]["message"] == "Closed by hand: Chaos Lab run over"
+
+    # Closing twice changes nothing; a new alert opens a new incident.
+    client.post("/api/v1/incidents/INC-0001/close", headers=auth())
+    assert len(client.get("/api/v1/incidents/INC-0001").json()["timeline"]) == len(data["timeline"])
+    client.post("/api/v1/alerts", json=payload(alert(name="Other")), headers=auth())
+    assert [i["ref"] for i in client.get("/api/v1/incidents").json()] == ["INC-0002", "INC-0001"]

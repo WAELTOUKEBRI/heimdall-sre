@@ -53,6 +53,7 @@ class Diagnoser:
     async def diagnose(self, incident: Incident) -> Diagnosis:
         evidence = incident.evidence
         by_rules = self.rules.diagnose(evidence)
+        by_rules.rules_action = by_rules.action_label()
         if self.llm is None:
             by_rules.llm_rejections = ["no LLM configured"]
             return self._done(by_rules)
@@ -88,6 +89,7 @@ class Diagnoser:
             output_tokens=answer.output_tokens,
             created_at=self.clock(),
         )
+        diagnosis.rules_action = by_rules.action_label()
         diagnosis.rules_agree, diagnosis.second_opinion = second_opinion(diagnosis, by_rules)
         agreement = {True: "yes", False: "no", None: "no_rule"}[diagnosis.rules_agree]
         metrics.RULES_AGREEMENT.labels(agreement).inc()

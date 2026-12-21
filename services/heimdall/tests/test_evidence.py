@@ -1,10 +1,11 @@
 import asyncio
 
 import httpx
+import pytest
 from conftest import NOW, FakeCluster
 
 from heimdall.evidence.clients import KubernetesClient, LokiClient, PrometheusClient
-from heimdall.evidence.collector import EvidenceCollector, fmt_bytes, fmt_seconds
+from heimdall.evidence.collector import EvidenceCollector, fmt_bytes, fmt_seconds, restart_steps
 
 
 def collect(cluster: FakeCluster):
@@ -76,3 +77,17 @@ def test_formatting_helpers():
     assert fmt_bytes(3 * 1024**3) == "3.0 GiB"
     assert fmt_seconds(0.0123) == "12 ms"
     assert fmt_seconds(2.5) == "2.5 s"
+
+
+@pytest.mark.parametrize(
+    ("values", "restarts"),
+    [
+        ([0, 1, 2, 3], 3),
+        ([5, 5, 5], 0),
+        ([9, 9, 0, 1], 1),  # pod recreated under the same name: the drop is not a restart
+        ([3, 0, 0], 0),
+        ([2], 0),
+    ],
+)
+def test_restart_steps(values, restarts):
+    assert restart_steps(values) == restarts

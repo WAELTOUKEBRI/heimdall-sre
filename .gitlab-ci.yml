@@ -1,6 +1,6 @@
 # CI for heimdall-sre. Runs on a self-hosted GitLab runner (Docker executor, privileged for dind).
 #   lint      shell, YAML and Dockerfile linters
-#   test      Heimdall and demo app tests, the Grafana dashboard JSON
+#   test      Heimdall, Chaos Lab and demo app tests, the Grafana dashboard JSON
 #   build     render every Helm chart with the lab values; build both images
 #   validate  Kubernetes schema validation of the rendered manifests
 #   security  secret scan of the full history, IaC misconfigurations, image CVEs
@@ -76,6 +76,11 @@ heimdall-tests:
   extends: .python-tests
   variables:
     APP_DIR: services/heimdall
+
+chaos-lab-tests:
+  extends: .python-tests
+  variables:
+    APP_DIR: chaos
 
 demo-app-tests:
   extends: .python-tests

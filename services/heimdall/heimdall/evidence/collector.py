@@ -99,6 +99,15 @@ def _who(metric: dict) -> str:
     return f"{pod}/{container}" if container else pod
 
 
+def restart_steps(values: list[float]) -> int:
+    """Restarts in a series of counter values: the sum of its rises. A drop is a new
+    container (counter back to 0): what it shows then counts in full."""
+    total = 0.0
+    for prev, cur in zip(values, values[1:], strict=False):
+        total += cur - prev if cur >= prev else cur
+    return round(total)
+
+
 def _points(values: list) -> list[list[float]]:
     return [[float(ts), float(v)] for ts, v in values if v not in ("NaN", "+Inf", "-Inf")]
 
@@ -168,29 +177,33 @@ class EvidenceCollector:
 
     async def check_restarts(self, ns: str) -> Finding | None:
         minutes = int(self.window.total_seconds() // 60)
-        # max - min over the window: an exact count, where increase() would extrapolate.
-        sel = f'kube_pod_container_status_restarts_total{{namespace="{ns}"}}[{minutes}m]'
-        expr = f"max by (pod, container) (max_over_time({sel}) - min_over_time({sel})) > 0"
-        series = await self.prometheus.instant(expr, self.clock())
-        if not series:
+        # The counter's steps are added up from its points: an exact count that also
+        # survives a pod recreated under the same name (a StatefulSet's), whose counter
+        # starts again from 0. max - min would read that drop as restarts, and
+        # increase() extrapolates.
+        expr = f'kube_pod_container_status_restarts_total{{namespace="{ns}"}}'
+        end = self.clock()
+        series = await self.prometheus.range(expr, end - self.window, end, step_seconds=15)
+        rows = []
+        for s in series:
+            count = restart_steps([v for _, v in _points(s["values"])])
+            if count > 0:
+                rows.append(
+                    {
+                        "pod": s["metric"].get("pod"),
+                        "container": s["metric"].get("container"),
+                        "restarts": count,
+                    }
+                )
+        if not rows:
             return None
-        rows = sorted(
-            (
-                {
-                    "pod": s["metric"].get("pod"),
-                    "container": s["metric"].get("container"),
-                    "restarts": round(float(s["value"][1])),
-                }
-                for s in series
-            ),
-            key=lambda r: -r["restarts"],
-        )[:MAX_SERIES]
+        rows = sorted(rows, key=lambda r: -r["restarts"])[:MAX_SERIES]
         parts = [f"{r['pod']}/{r['container']} restarted {r['restarts']} time(s)" for r in rows]
         return Finding(
             "metric",
             "prometheus",
             "Container restarts",
-            expr,
+            f"{expr} over {minutes}m, steps of the counter added up",
             f"{'; '.join(parts)} in the last {minutes} min.",
             rows,
         )

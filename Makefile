@@ -1,10 +1,10 @@
 .DEFAULT_GOAL := help
 SHELL := /bin/bash
 
-.PHONY: help tools up llm-relay verify demo demo-verify incidents diagnose status creds down test lint
+.PHONY: help tools up llm-relay verify demo demo-verify chaos benchmark benchmark-report incidents diagnose status creds down test lint
 
 help: ## Show the available targets
-	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  \033[1m%-12s\033[0m %s\n", $$1, $$2}'
+	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  \033[1m%-17s\033[0m %s\n", $$1, $$2}'
 
 tools: ## Install kind, kubectl and helm (pinned, checksum-verified) into ~/.local/bin
 	@scripts/install-tools.sh
@@ -24,6 +24,15 @@ demo: ## Break Redis on purpose: Heimdall diagnoses it and opens a pull request
 demo-verify: ## After merging Heimdall's pull request: replay the load, see the verdict
 	@scripts/demo-verify.sh
 
+chaos: ## Run one Chaos Lab scenario: make chaos SCENARIO=bad-image (no SCENARIO: the list)
+	@python3 chaos/lab.py $(if $(SCENARIO),run $(SCENARIO),list)
+
+benchmark: ## Run every Chaos Lab scenario RUNS times (default 1, about 15 min each)
+	@python3 chaos/lab.py all --runs $(or $(RUNS),1)
+
+benchmark-report: ## Write docs/benchmark.md from chaos/results.jsonl
+	@python3 chaos/lab.py report
+
 incidents: ## List Heimdall's incidents
 	@curl -fsS http://localhost:4000/api/v1/incidents | python3 -m json.tool
 
@@ -39,8 +48,8 @@ creds: ## Print the lab credentials
 down: ## Delete the lab cluster
 	@kind delete cluster --name heimdall
 
-test: ## Lint and test the Python code (demo app and Heimdall)
-	@for dir in demo/url-shortener services/heimdall; do \
+test: ## Lint and test the Python code (demo app, Heimdall, Chaos Lab)
+	@for dir in demo/url-shortener services/heimdall chaos; do \
 	  (cd $$dir && ruff check . && ruff format --check . && python3 -m pytest -q) || exit 1; \
 	done
 
