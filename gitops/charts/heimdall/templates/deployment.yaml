@@ -53,6 +53,18 @@ spec:
               value: {{ .Values.evidenceRefreshSeconds | quote }}
             - name: HEIMDALL_DB_PATH
               value: /data/heimdall.db
+            {{- with .Values.llm }}
+            {{- if .url }}
+            - name: HEIMDALL_LLM_URL
+              value: {{ .url | quote }}
+            - name: HEIMDALL_LLM_MODEL
+              value: {{ .model | quote }}
+            - name: HEIMDALL_LLM_TIMEOUT_SECONDS
+              value: {{ .timeoutSeconds | quote }}
+            - name: HEIMDALL_LLM_NUM_CTX
+              value: {{ .numCtx | quote }}
+            {{- end }}
+            {{- end }}
           readinessProbe:
             httpGet:
               path: /readyz

@@ -5,19 +5,27 @@ namespace joins it until all its alerts are resolved. New firing alerts trigger 
 fresh evidence collection, and while the incident is open its evidence is refreshed
 every few minutes: metrics lag behind events (scrape intervals, rate windows), and
 a symptom that was not visible at the first collection can be by the next one.
+
+Each collection that brings new findings is followed by a diagnosis (step 3): the
+first one as soon as the evidence is in, then an update whenever a refresh adds a
+finding. Evidence ids are kept per check for the whole incident, so what a diagnosis
+cites does not shift when a refresh adds or drops a finding.
 """
 
 import asyncio
+import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
 from heimdall import metrics
+from heimdall.diagnosis.service import Diagnoser, describe
 from heimdall.evidence.collector import EvidenceCollector
 from heimdall.models import (
     SEVERITY_RANK,
     AlertmanagerAlert,
     AlertmanagerPayload,
+    Evidence,
     Incident,
     IncidentAlert,
     TimelineEntry,
@@ -25,6 +33,7 @@ from heimdall.models import (
 from heimdall.store import IncidentStore
 
 ACTIONABLE_SEVERITIES = {"warning", "critical"}
+log = logging.getLogger("heimdall")
 
 
 @dataclass
@@ -52,9 +61,11 @@ class IncidentService:
         clock: Callable[[], datetime] = _utcnow,
         refresh_seconds: float = 0,
         refresh_for_minutes: int = 15,
+        diagnoser: Diagnoser | None = None,
     ):
         self.store = store
         self.collector = collector
+        self.diagnoser = diagnoser
         self.watch_namespaces = set(watch_namespaces)
         self.clock = clock
         self.refresh_seconds = refresh_seconds
@@ -163,23 +174,24 @@ class IncidentService:
         incident = self.store.get(incident_id)  # re-read: alerts may have changed meanwhile
         if incident is None:
             return
-        known_titles = {e.title for e in incident.evidence}
-        incident.evidence = result.evidence
+        previous_checks = {_check_key(e) for e in incident.evidence}
+        incident.evidence = _with_stable_ids(incident, result.evidence)
         incident.evidence_errors = result.errors
         if not result.errors:
             incident.evidence_status = "complete"
         else:
             incident.evidence_status = "partial" if result.evidence else "failed"
+        new_items = [e for e in incident.evidence if _check_key(e) not in previous_checks]
 
         now = self.clock()
         if refresh:
-            new_titles = [e.title for e in result.evidence if e.title not in known_titles]
-            if new_titles:
+            if new_items:
                 incident.timeline.append(
                     TimelineEntry(
                         at=now,
                         kind="evidence",
-                        message="Evidence refreshed, new finding(s): " + ", ".join(new_titles),
+                        message="Evidence refreshed, new finding(s): "
+                        + ", ".join(e.title for e in new_items),
                     )
                 )
         else:
@@ -202,6 +214,46 @@ class IncidentService:
         self.store.save(incident)
         if not refresh:
             self._start_refresh(incident_id)
+        if not refresh or new_items:
+            await self.diagnose(incident_id, update=refresh)
+
+    # ---------- diagnosis ----------
+
+    async def diagnose(self, incident_id: int, update: bool = False) -> None:
+        if self.diagnoser is None:
+            return
+        incident = self.store.get(incident_id)
+        if incident is None:
+            return
+        if not incident.evidence:
+            incident.diagnosis_status = "skipped"
+            incident.timeline.append(
+                TimelineEntry(at=self.clock(), kind="diagnosis", message="Diagnosis skipped: no evidence yet")
+            )
+            self.store.save(incident)
+            return
+        incident.diagnosis_status = "running"
+        self.store.save(incident)
+        try:
+            diagnosis = await self.diagnoser.diagnose(incident)
+        except Exception as err:  # a bug in the diagnosis must not take the incident down with it
+            log.exception("diagnosis of incident %s failed", incident_id)
+            diagnosis, failure = None, f"Diagnosis failed: {type(err).__name__}"
+
+        incident = self.store.get(incident_id)  # re-read: a refresh may have saved meanwhile
+        if incident is None:
+            return
+        if diagnosis is None:
+            incident.diagnosis_status = "failed"
+            incident.timeline.append(TimelineEntry(at=self.clock(), kind="diagnosis", message=failure))
+        else:
+            incident.diagnosis = diagnosis
+            incident.diagnosis_status = "complete"
+            label = "Diagnosis updated after new evidence" if update else "Diagnosis"
+            incident.timeline.append(
+                TimelineEntry(at=self.clock(), kind="diagnosis", message=f"{label} by {describe(diagnosis)}")
+            )
+        self.store.save(incident)
 
     # ---------- periodic refresh while the incident is open ----------
 
@@ -235,3 +287,22 @@ class IncidentService:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+
+
+def _check_key(evidence: Evidence) -> str:
+    return evidence.check or evidence.title
+
+
+def _with_stable_ids(incident: Incident, evidence: list[Evidence]) -> list[Evidence]:
+    """E-numbers by check, kept for the whole incident: a new finding gets the next free
+    number instead of shifting the ones a diagnosis may already cite."""
+    ids = incident.evidence_ids
+    last = max((int(v[1:]) for v in ids.values()), default=0)
+    numbered = []
+    for item in evidence:
+        key = _check_key(item)
+        if key not in ids:
+            last += 1
+            ids[key] = f"E{last}"
+        numbered.append(item.model_copy(update={"id": ids[key]}))
+    return sorted(numbered, key=lambda e: int(e.id[1:]))

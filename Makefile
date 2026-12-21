@@ -1,16 +1,19 @@
 .DEFAULT_GOAL := help
 SHELL := /bin/bash
 
-.PHONY: help tools up verify demo incidents status creds down test lint
+.PHONY: help tools up llm-relay verify demo incidents diagnose status creds down test lint
 
 help: ## Show the available targets
-	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  \033[1m%-8s\033[0m %s\n", $$1, $$2}'
+	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  \033[1m%-10s\033[0m %s\n", $$1, $$2}'
 
 tools: ## Install kind, kubectl and helm (pinned, checksum-verified) into ~/.local/bin
 	@scripts/install-tools.sh
 
 up: ## Create the lab: kind, Gitea, Argo CD, monitoring and the demo app
 	@scripts/bootstrap.sh
+
+llm-relay: ## Let Heimdall reach Ollama on the host (systemd service, asks for sudo)
+	@scripts/llm-relay.sh install
 
 verify: ## Run the end-to-end checks against the running lab
 	@scripts/verify.sh
@@ -20,6 +23,9 @@ demo: ## Break Redis on purpose and watch Heimdall open an incident with evidenc
 
 incidents: ## List Heimdall's incidents
 	@curl -fsS http://localhost:4000/api/v1/incidents | python3 -m json.tool
+
+diagnose: ## Run the diagnosis of an incident again: make diagnose REF=INC-0005
+	@scripts/diagnose.sh "$(REF)"
 
 status: ## Show the Argo CD applications
 	@kubectl -n argocd get applications.argoproj.io

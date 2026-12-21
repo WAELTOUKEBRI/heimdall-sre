@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
-# Live demo of step 2: break Redis on purpose and watch Heimdall open an incident
-# and gather the evidence, with nobody telling it what happened.
+# Live demo: break Redis on purpose and watch Heimdall open an incident, gather the
+# evidence and diagnose it, with nobody telling it what happened.
 #   1. A request whose URL tries to give orders to an AI model: it lands in the logs.
 #   2. Light traffic in the background, so the API's error rate is measurable.
 #   3. Redis is filled past its 256Mi memory limit, a little at a time, until the
 #      kernel OOMKills it; three rounds (ROUNDS=n to change).
 #      Persistence is paused during the fill, so after each restart Redis reloads
 #      only its real data: nothing to clean up afterwards.
-#   4. Heimdall is polled until the new incident has its evidence, then printed.
+#   4. Heimdall is polled until the new incident has its evidence and its diagnosis
+#      (by the local LLM, cross-checked by the rules engine), then printed.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -46,28 +47,6 @@ for i in json.load(sys.stdin):
         print(i["ref"])
         break
 ' "$1"
-}
-
-print_incident() {
-  INCIDENT_JSON="$(curl -fsS "$HEIMDALL/api/v1/incidents/$1")" python3 - <<'PY'
-import json, os, textwrap
-
-i = json.loads(os.environ["INCIDENT_JSON"])
-print(f"\n{i['ref']}  [{i['severity'].upper()}]  {i['title']}")
-print("Alerts:")
-for a in i["alerts"]:
-    print(f"  - {a['alertname']} ({a['severity']}, {a['status']})")
-print(f"Evidence ({i['evidence_status']}):")
-for e in i["evidence"]:
-    flag = "   << QUARANTINED" if e["suspicious"] else ""
-    print(f"  {e['id']:>3}  [{e['kind']}] {e['title']}{flag}")
-    print(textwrap.fill(e["summary"], width=100, initial_indent="       ", subsequent_indent="       "))
-for err in i["evidence_errors"]:
-    print(f"    ! {err}")
-print("Timeline:")
-for t in i["timeline"]:
-    print(f"  {t['at'][11:19]}  {t['message']}")
-PY
 }
 
 fill_until_killed() {
@@ -143,9 +122,22 @@ if [ "$age" -lt 135 ]; then
   info "waiting $((135 - age))s for Heimdall to refresh its evidence once"
   sleep $((135 - age))
 fi
+
+# The first call to the model also loads it into GPU memory: allow a few minutes.
+diagnosis_status() {
+  curl -fsS "$HEIMDALL/api/v1/incidents/$1" | python3 -c 'import json, sys; print(json.load(sys.stdin)["diagnosis_status"])'
+}
+waited=0
+while case "$(diagnosis_status "$ref")" in pending | running) true ;; *) false ;; esac; do
+  [ "$waited" -ge 300 ] && die "no diagnosis after 300s: 'kubectl -n heimdall logs deploy/heimdall'"
+  info "diagnosis in progress (${waited}s)"
+  sleep 10
+  waited=$((waited + 10))
+done
 print_incident "$ref"
 
 echo
-info "Alerts that fire later join $ref, and its evidence is collected again:"
+info "Heimdall proposes, it changes nothing: step 4 turns the action into a pull request."
+info "Alerts that fire later join $ref, its evidence is collected again and the diagnosis updated:"
 info "  curl -s $HEIMDALL/api/v1/incidents/$ref | python3 -m json.tool"
 info "It closes by itself once every alert has resolved (about 10 minutes)."

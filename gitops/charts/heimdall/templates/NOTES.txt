@@ -2,3 +2,6 @@ Heimdall is running in namespace {{ .Release.Namespace }}, watching: {{ join ", 
 
   kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "heimdall.fullname" . }} 8080:{{ .Values.service.port }}
   curl localhost:8080/api/v1/incidents
+
+Diagnosis: {{ if .Values.llm.url }}{{ .Values.llm.model }} at {{ .Values.llm.url }}, cross-checked by the rules engine{{ else }}rules engine only (llm.url is empty){{ end }}.
+  curl localhost:8080/api/v1/llm

@@ -23,7 +23,11 @@ def test_refresh_adds_findings_that_appear_later(client, cluster):
 
     assert "Memory use against limit" in evidence_titles(client)
     timeline = client.get("/api/v1/incidents/INC-0001").json()["timeline"]
-    assert timeline[-1]["message"] == "Evidence refreshed, new finding(s): Memory use against limit"
+    assert timeline[-2]["message"] == "Evidence refreshed, new finding(s): Memory use against limit"
+    # The new finding gets the next free id, and the diagnosis is updated with it.
+    assert timeline[-1]["message"].startswith(
+        "Diagnosis updated after new evidence by rules engine (oom rule)"
+    )
 
 
 def test_refresh_without_new_findings_keeps_the_timeline_quiet(client):

@@ -4,7 +4,7 @@
 #   Workload:    API and Redis are ready, the smoke test passes through the NodePort
 #   Metrics:     Prometheus scrapes both API replicas and has loaded the alert rules
 #   Logs:        Loki has received logs from the prod namespace
-#   Heimdall:    ready, webhook protected, alerts routed to it, read-only access
+#   Heimdall:    ready, webhook protected, alerts routed to it, read-only access, LLM reachable
 #   Consoles:    Argo CD, Grafana and Gitea answer
 set -euo pipefail
 
@@ -46,7 +46,7 @@ retry() {
 all_apps_healthy() {
   local states
   states="$(app_states)"
-  [ -n "$states" ] && ! printf '%s\n' "$states" | grep -vq ' Synced Healthy$'
+  [ -n "$states" ] && ! grep -vq ' Synced Healthy$' <<<"$states"
 }
 
 prom_query() {
@@ -110,6 +110,18 @@ heimdall_scraped() {
     python3 -c 'import json, sys; r = json.load(sys.stdin)["data"]["result"]; sys.exit(0 if r and float(r[0]["value"][1]) >= 1 else 1)'
 }
 
+# The model runs on the host (Ollama) and is reached through scripts/llm-relay.sh.
+llm_ready() {
+  local status
+  status="$(curl -fsS --max-time 10 http://localhost:4000/api/v1/llm)" || return 1
+  if printf '%s' "$status" | python3 -c 'import json, sys; s = json.load(sys.stdin); sys.exit(0 if s["enabled"] and s["reachable"] and s["model_present"] else 1)'; then
+    return 0
+  fi
+  warn "$(printf '%s' "$status" | python3 -c 'import json, sys; s = json.load(sys.stdin); print(s.get("error") or "no LLM configured (llm.url is empty)")')"
+  warn "start Ollama on the host, then run 'make llm-relay' (Heimdall uses its rules engine meanwhile)"
+  return 1
+}
+
 can() { kubectl auth can-i "$@" --as="$HEIMDALL_SA" >/dev/null 2>&1; }
 cannot() { ! can "$@"; }
 
@@ -138,6 +150,7 @@ check "webhook refuses calls without the token (401)" webhook_requires_token
 check "Heimdall metrics scraped by Prometheus" retry 90 heimdall_scraped
 port_forward monitoring kps-alertmanager "$AM_PORT" 9093
 check "a probe alert travels Alertmanager -> Heimdall" alerts_reach_heimdall
+check "Heimdall reaches its LLM through the relay, model pulled" llm_ready
 check "Heimdall can read pods and events in prod" can list pods -n prod
 check "Heimdall cannot read Secrets" cannot get secrets -n prod
 check "Heimdall cannot change workloads" cannot patch deployments -n prod

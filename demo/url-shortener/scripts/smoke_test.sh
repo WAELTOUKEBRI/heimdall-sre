@@ -9,8 +9,8 @@ TARGET="https://github.com/WAELTOUKEBRI"
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
 echo "1) GET /healthz and /readyz"
-curl -fsS "$BASE_URL/healthz" | grep -q '"ok"' || fail "liveness"
-curl -fsS "$BASE_URL/readyz" | grep -q '"ready"' || fail "readiness (Redis)"
+grep -q '"ok"' <<<"$(curl -fsS "$BASE_URL/healthz")" || fail "liveness"
+grep -q '"ready"' <<<"$(curl -fsS "$BASE_URL/readyz")" || fail "readiness (Redis)"
 
 echo "2) POST /links"
 code=$(curl -fsS -X POST "$BASE_URL/links" \

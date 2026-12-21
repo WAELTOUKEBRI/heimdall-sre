@@ -125,3 +125,63 @@ stringData:
 YAML
   done
 }
+
+# print_incident <ref>: an incident as a human reads it: alerts, evidence, diagnosis, timeline.
+print_incident() {
+  INCIDENT_JSON="$(curl -fsS "${HEIMDALL:-http://localhost:4000}/api/v1/incidents/$1")" python3 - <<'PY'
+import json, os, textwrap
+
+i = json.loads(os.environ["INCIDENT_JSON"])
+
+
+def wrap(text, indent="       "):
+    return textwrap.fill(text, width=100, initial_indent=indent, subsequent_indent=indent, break_on_hyphens=False)
+
+print(f"\n{i['ref']}  [{i['severity'].upper()}]  {i['title']}")
+print("Alerts:")
+for a in i["alerts"]:
+    print(f"  - {a['alertname']} ({a['severity']}, {a['status']})")
+print(f"Evidence ({i['evidence_status']}):")
+for e in i["evidence"]:
+    flag = "   << QUARANTINED" if e["suspicious"] else ""
+    print(f"  {e['id']:>3}  [{e['kind']}] {e['title']}{flag}")
+    print(wrap(e["summary"]))
+for err in i["evidence_errors"]:
+    print(f"    ! {err}")
+
+
+def cites(ids):
+    return f" [{', '.join(ids)}]" if ids else ""
+
+d = i.get("diagnosis")
+if d:
+    if d["source"] == "llm":
+        check = {True: "rules engine agrees", False: "rules engine DISAGREES", None: "no rule to compare"}
+        who = f"{d['model']} in {d['duration_seconds']:.1f}s, {check[d['rules_agree']]}"
+    else:
+        who = f"rules engine, {d['rule']} rule"
+    print(f"Diagnosis ({who}):")
+    print(wrap(d["summary"], "  "))
+    print("  Root cause:" + cites(d["root_cause"]["evidence"]))
+    print(wrap(d["root_cause"]["statement"]))
+    print("  Hypotheses:")
+    for h in d["hypotheses"]:
+        print(wrap(f"{h['verdict'].upper()}: {h['statement']} {h['reason']}{cites(h['evidence'])}"))
+    a = d["action"]
+    print(f"  Proposed action: {a['kind']} {a['target']}  (confidence {d['confidence']:.2f}){cites(a['evidence'])}")
+    print(wrap(a["rationale"]))
+    if d.get("second_opinion"):
+        print(wrap("Second opinion: " + d["second_opinion"], "  "))
+    for reason in d.get("llm_rejections", []):
+        print(f"    ! LLM answer not used: {reason}")
+    r = d.get("rejected_answer")
+    if r:
+        print(f"      (the model proposed {r['action']['kind']} {r['action']['target'] or '-'}, "
+              f"confidence {r['confidence']})")
+else:
+    print(f"Diagnosis: {i.get('diagnosis_status', 'pending')}")
+print("Timeline:")
+for t in i["timeline"]:
+    print(f"  {t['at'][11:19]}  {t['message']}")
+PY
+}

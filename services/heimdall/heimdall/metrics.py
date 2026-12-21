@@ -37,3 +37,30 @@ SUSPICIOUS_LINES = Counter(
     "Log lines quarantined because they read like instructions to an AI model.",
     registry=registry,
 )
+DIAGNOSES = Counter(
+    "heimdall_diagnoses_total",
+    "Diagnoses stored on incidents, by source (llm, or rules when the LLM was down or refused).",
+    ["source"],
+    registry=registry,
+)
+LLM_REQUESTS = Counter(
+    "heimdall_llm_requests_total",
+    "Calls to the LLM, by outcome (accepted, rejected by the checks, error).",
+    ["outcome"],
+    registry=registry,
+)
+LLM_SECONDS = Histogram(
+    "heimdall_llm_request_seconds",
+    "Time the LLM takes to answer, model loading included.",
+    buckets=(1, 2, 5, 10, 20, 40, 80, 160),
+    registry=registry,
+)
+LLM_TOKENS = Counter(
+    "heimdall_llm_tokens_total", "Tokens read and written by the LLM, by kind.", ["kind"], registry=registry
+)
+RULES_AGREEMENT = Counter(
+    "heimdall_diagnosis_rules_agreement_total",
+    "LLM diagnoses cross-checked by the rules engine: yes, no, or no_rule (no rule matched).",
+    ["agree"],
+    registry=registry,
+)

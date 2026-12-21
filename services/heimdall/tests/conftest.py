@@ -1,10 +1,15 @@
-"""Shared fixtures: a fake cluster behind httpx mock transports.
+"""Shared fixtures: a fake cluster and a fake Ollama behind httpx mock transports.
 
 FakeCluster answers Prometheus, Loki and Kubernetes API calls like a namespace
 where Redis is being OOMKilled: restarts, memory at its limit, 5xx errors, error
 logs, BackOff events, and one log line that tries to give orders to an AI model.
+With it, the evidence is E1 restarts, E2 terminations, E3 memory, E4 unavailable
+replicas, E5 5xx ratio, E6 pods, E7 events, E8 error logs, E9 quarantined text.
+
+FakeOllama answers /api/chat with a reply the test sets, and records each request.
 """
 
+import json
 from datetime import UTC, datetime, timedelta
 
 import httpx
@@ -54,6 +59,8 @@ class FakeCluster:
             return "vector", [_vector({**REDIS, "pod": "url-shortener-api-abc", "container": "api"}, 0.25)]
         if self.healthy or any(fragment in expr for fragment in self.hidden):
             return ("matrix" if "working_set" in expr or "http_" in expr else "vector"), []
+        if "increase(http_requests_total" in expr:
+            return "vector", [_vector({}, 41.6)]
         if "restarts_total" in expr:
             return "vector", [_vector(REDIS, 3)]
         if "last_terminated_reason" in expr:
@@ -180,6 +187,70 @@ class FakeCluster:
         }
 
 
+def good_proposal(**changes) -> dict:
+    """A correct diagnosis of the FakeCluster incident, as a model would return it."""
+    proposal = {
+        "summary": "Redis is OOMKilled again and again; the API fails while it restarts.",
+        "root_cause": {
+            "statement": "The redis container exceeds its 256 MiB memory limit and is killed.",
+            "evidence": ["E2", "E3"],
+        },
+        "confidence": 0.85,
+        "hypotheses": [
+            {
+                "statement": "The API has a bug.",
+                "verdict": "rejected",
+                "reason": "Its errors are Redis connection errors.",
+                "evidence": ["E8"],
+            }
+        ],
+        "action": {
+            "kind": "raise_memory_limit",
+            # A pod name, as small models often write: it is accepted for its workload.
+            "target": "url-shortener-redis-0/redis",
+            "rationale": "Raise the limit above the observed peak.",
+            "evidence": ["E2", "E3"],
+        },
+    }
+    for key, value in changes.items():
+        if isinstance(value, dict) and isinstance(proposal.get(key), dict):
+            proposal[key] = {**proposal[key], **value}
+        else:
+            proposal[key] = value
+    return proposal
+
+
+class FakeOllama:
+    def __init__(self):
+        self.reply: dict | str = good_proposal()
+        self.status_code = 200
+        self.models = ["qwen3.5:4b", "nomic-embed-text:latest"]
+        self.down = False
+        self.prompt_tokens = 1800
+        self.requests: list[dict] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        if self.down:
+            raise httpx.ConnectError("connection refused", request=request)
+        if request.url.path == "/api/tags":
+            return httpx.Response(200, json={"models": [{"name": m} for m in self.models]})
+        body = json.loads(request.content)
+        self.requests.append(body)
+        if self.status_code != 200:
+            return httpx.Response(self.status_code, json={"error": f"model '{body['model']}' not found"})
+        content = self.reply if isinstance(self.reply, str) else json.dumps(self.reply)
+        return httpx.Response(
+            200,
+            json={
+                "model": body["model"],
+                "message": {"role": "assistant", "content": content},
+                "done": True,
+                "prompt_eval_count": self.prompt_tokens,
+                "eval_count": 240,
+            },
+        )
+
+
 class Clock:
     def __init__(self):
         self.now = NOW
@@ -214,6 +285,19 @@ def cluster() -> FakeCluster:
 def client(settings, cluster, clock):
     app = create_app(settings, transports=cluster.transports(), clock=clock)
     with TestClient(app) as test_client:
+        yield test_client
+
+
+@pytest.fixture
+def ollama() -> FakeOllama:
+    return FakeOllama()
+
+
+@pytest.fixture
+def llm_client(settings, cluster, clock, ollama):
+    with_llm = Settings(**{**settings.__dict__, "llm_url": "http://ollama.test"})
+    transports = {**cluster.transports(), "llm": httpx.MockTransport(ollama)}
+    with TestClient(create_app(with_llm, transports=transports, clock=clock)) as test_client:
         yield test_client
 
 

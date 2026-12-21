@@ -150,7 +150,9 @@ class EvidenceCollector:
                 metrics.SOURCE_ERRORS.labels("internal").inc()
                 result.errors.append(f"{name}: {type(outcome).__name__}")
             elif outcome is not None:
-                evidence = Evidence(id=f"E{len(result.evidence) + 1}", collected_at=now, **outcome.__dict__)
+                evidence = Evidence(
+                    id=f"E{len(result.evidence) + 1}", check=name, collected_at=now, **outcome.__dict__
+                )
                 metrics.EVIDENCE_ITEMS.labels(evidence.kind).inc()
                 result.evidence.append(evidence)
         result.duration_seconds = time.monotonic() - started
@@ -305,9 +307,11 @@ class EvidenceCollector:
         parts = [f"{r['deployment']}: {r['unavailable']} replica(s) unavailable" for r in rows]
         return Finding("metric", "prometheus", "Unavailable replicas", expr, "; ".join(parts) + ".", rows)
 
-    async def _range_peak(self, expr: str) -> tuple[list[list[float]], float, float] | None:
+    async def _range_peak(
+        self, expr: str, step_seconds: int = 30
+    ) -> tuple[list[list[float]], float, float] | None:
         end = self.clock()
-        series = await self.prometheus.range(expr, end - self.window, end)
+        series = await self.prometheus.range(expr, end - self.window, end, step_seconds)
         if not series:
             return None
         points = _points(series[0]["values"])
@@ -316,22 +320,23 @@ class EvidenceCollector:
         return points, max(v for _, v in points), points[-1][1]
 
     async def check_error_ratio(self, ns: str) -> Finding | None:
-        expr = (
-            f'sum(rate(http_requests_total{{namespace="{ns}", status=~"5.."}}[1m]))'
-            f' / sum(rate(http_requests_total{{namespace="{ns}"}}[1m]))'
+        errors = f'http_requests_total{{namespace="{ns}", status=~"5.."}}'
+        expr = f'sum(rate({errors}[1m])) / sum(rate(http_requests_total{{namespace="{ns}"}}[1m]))'
+        minutes = int(self.window.total_seconds() // 60)
+        count_expr = f"sum(increase({errors}[{minutes}m]))"
+        # A 15 s step: error bursts during a restart last seconds, a coarser step averages them away.
+        peak, count = await asyncio.gather(
+            self._range_peak(expr, step_seconds=15), self.prometheus.instant(count_expr, self.clock())
         )
-        peak = await self._range_peak(expr)
         if not peak or peak[1] < ERROR_RATIO_THRESHOLD:
             return None
         points, top, last = peak
-        return Finding(
-            "metric",
-            "prometheus",
-            "HTTP 5xx ratio",
-            expr,
-            f"The share of 5xx responses peaked at {fmt_pct(top)} (now {fmt_pct(last)}).",
-            points,
-        )
+        summary = f"The share of 5xx responses peaked at {fmt_pct(top)} (now {fmt_pct(last)})"
+        if count:
+            summary += (
+                f", about {round(float(count[0]['value'][1]))} 5xx response(s) in the last {minutes} min"
+            )
+        return Finding("metric", "prometheus", "HTTP 5xx ratio", expr, summary + ".", points)
 
     async def check_latency(self, ns: str) -> Finding | None:
         expr = (
@@ -384,7 +389,7 @@ class EvidenceCollector:
             if r["waiting"]:
                 text += f", {r['waiting']}"
             if r["restarts"]:
-                text += f", {r['restarts']} restart(s)"
+                text += f", {r['restarts']} restart(s) since the pod started"
             if r["last_terminated_reason"]:
                 text += f", last terminated {r['last_terminated_reason']} (exit {r['last_exit_code']})"
             parts.append(text)

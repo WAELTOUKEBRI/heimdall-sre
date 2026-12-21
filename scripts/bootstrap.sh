@@ -17,7 +17,7 @@ CLUSTER="heimdall"
 # image tag -> build context
 IMAGES=(
   "url-shortener:0.2.1 demo/url-shortener"
-  "heimdall:0.1.3 services/heimdall"
+  "heimdall:0.1.5 services/heimdall"
 )
 GITEA_URL="http://localhost:3300"
 GITEA_USER="gitea_admin"
@@ -115,7 +115,7 @@ wait_for_apps() {
 }
 
 step "1/7" "kind cluster '$CLUSTER'"
-if kind get clusters 2>/dev/null | grep -qx "$CLUSTER"; then
+if grep -qx "$CLUSTER" <<<"$(kind get clusters 2>/dev/null)"; then
   ok "already exists"
 else
   kind create cluster --config "$ROOT/platform/kind/cluster.yaml" --wait 180s
@@ -168,6 +168,12 @@ ok "http://localhost:8080"
 
 step "7/7" "root application"
 kubectl apply -f "$ROOT/platform/argocd/root-app.yaml" >/dev/null
+# On a running lab, have Argo CD read the commit pushed in step 5 now, rather than at
+# its next poll (up to 3 minutes): otherwise the wait below could pass on the old state.
+if kubectl -n argocd annotate applications.argoproj.io --all argocd.argoproj.io/refresh=normal \
+  --overwrite >/dev/null 2>&1; then
+  sleep 10
+fi
 wait_for_apps
 
 ARGOCD_PASSWORD="$(kubectl -n argocd get secret argocd-initial-admin-secret \
@@ -199,3 +205,12 @@ cat <<EOF
   Passwords: make creds   (saved in .secrets/credentials.env, never committed)
   Checks:    make verify
 EOF
+
+# Diagnosis by the local LLM needs Ollama on the host and the relay (make llm-relay).
+# Without them Heimdall still works: it diagnoses with its rules engine only.
+llm_status="$(curl -fsS --max-time 5 http://localhost:4000/api/v1/llm 2>/dev/null || true)"
+if ! printf '%s' "$llm_status" | python3 -c 'import json, sys; s = json.load(sys.stdin); sys.exit(0 if s["reachable"] and s["model_present"] else 1)' 2>/dev/null; then
+  echo
+  warn "Heimdall cannot reach its LLM yet: it diagnoses with its rules engine only."
+  warn "Start Ollama on the host, then run: make llm-relay"
+fi

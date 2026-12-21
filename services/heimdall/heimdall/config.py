@@ -23,6 +23,13 @@ class Settings:
     evidence_refresh_for_minutes: int = 15
     http_timeout_seconds: float = 5.0
     max_log_lines: int = 20
+    # Local model served by Ollama. An empty URL turns the LLM off: diagnoses then
+    # come from the rules engine only.
+    llm_url: str = ""
+    llm_model: str = "qwen3.5:4b"
+    llm_timeout_seconds: float = 120
+    llm_num_ctx: int = 8192
+    llm_keep_alive: str = "30m"
 
 
 def load_settings(env=None) -> Settings:
@@ -47,4 +54,9 @@ def load_settings(env=None) -> Settings:
         evidence_refresh_seconds=float(
             env.get("HEIMDALL_EVIDENCE_REFRESH_SECONDS", defaults.evidence_refresh_seconds)
         ),
+        llm_url=env.get("HEIMDALL_LLM_URL", defaults.llm_url).strip(),
+        llm_model=env.get("HEIMDALL_LLM_MODEL", defaults.llm_model).strip(),
+        llm_timeout_seconds=float(env.get("HEIMDALL_LLM_TIMEOUT_SECONDS", defaults.llm_timeout_seconds)),
+        llm_num_ctx=int(env.get("HEIMDALL_LLM_NUM_CTX", defaults.llm_num_ctx)),
+        llm_keep_alive=env.get("HEIMDALL_LLM_KEEP_ALIVE", defaults.llm_keep_alive).strip(),
     )

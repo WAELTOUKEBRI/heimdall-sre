@@ -10,9 +10,10 @@ service is healthy again.
 The AI never writes to the cluster. Every change goes through Git, policy checks
 and a human review.
 
-> **Status: step 2 of 6.** The platform runs, and Heimdall turns alerts into incidents
-> backed by numbered evidence from metrics, logs and the Kubernetes API. Diagnosis
-> (step 3) and pull requests (step 4) come next.
+> **Status: step 3 of 6.** Heimdall turns alerts into incidents backed by numbered
+> evidence from metrics, logs and the Kubernetes API, and diagnoses them with a local
+> LLM whose answer is checked against that evidence and cross-checked by a rules
+> engine. Pull requests (step 4) come next.
 
 ## See it run
 
@@ -99,6 +100,7 @@ flowchart LR
     heimdall -->|LogQL| logs
     heimdall -->|pods, events| k8s["Kubernetes API"]
   end
+  heimdall -->|evidence as data, via relay| llm["Ollama on the host<br/>qwen3.5:4b"]
   heimdall -. pull request, step 4 .-> gitea
   human(["SRE"]) -->|approves| gitea
 ```
@@ -141,14 +143,46 @@ Meta-alerts such as `Watchdog` and `InfoInhibitor`, and info alerts, never reach
 4. **Resilience.** A backend that is down costs its own checks only: the incident is
    marked `partial` and lists what failed.
 
+## What step 3 delivers: Heimdall diagnoses
+
+After each collection that brings a new finding, Heimdall diagnoses the incident:
+
+1. **Prompt.** Fixed rules for the model, then the evidence as compact JSON. Metric
+   points are left out (the summaries state peaks and current values), and quarantined
+   log lines are withheld entirely: the model is told they exist, never what they say.
+   An incident takes about 2,000 tokens.
+2. **Local model.** `qwen3.5:4b` served by Ollama on the host, on a laptop GPU (about
+   3 GB of video memory). Temperature 0, thinking off, and the answer format given as a
+   JSON schema, which Ollama enforces: the reply always parses. Nothing leaves the
+   machine.
+3. **Checks on the answer.** Every cited id must exist; the root cause and the action
+   must rest on evidence that is not quarantined; an action that changes a workload
+   must name one seen in the evidence (and a container, for a limit change); confidence
+   must be between 0 and 1; the action must not read like an injected instruction. One
+   failed check and the answer is refused as a whole, with the reasons recorded.
+4. **Rules engine.** Deterministic rules (OOMKilled, image pull errors, crash loops,
+   CPU throttling) diagnose every incident too. They give a second opinion on each LLM
+   diagnosis (agree, disagree, or no rule matches), and they take over when the model
+   is unreachable or its answer is refused. The incident always gets a diagnosis, and
+   says where it came from.
+5. **Updates.** Evidence ids are tied to their check for the life of the incident, so
+   a refresh that finds something new gets the next number instead of shifting what a
+   diagnosis cites, and the diagnosis is updated.
+
+A diagnosis proposes one action (`raise_memory_limit`, `raise_cpu_limit`, `scale_out`,
+`rollback_image`, `investigate` or `no_action`) on a `workload/container`. Nothing is
+applied: step 4 turns the action into a pull request for a human to review.
+
 ### Security model
 
 | Control | How |
 |---|---|
 | Read-only access | A Role in each watched namespace: get, list and watch on pods, events, workloads. No Secrets, no ConfigMaps, no pod logs, no write verb. `make verify` proves it with `kubectl auth can-i`. |
 | Authenticated webhook | Bearer token generated at bootstrap, compared in constant time, given to Alertmanager as a mounted file |
-| Network policy | In: the API port only. Out: DNS, Prometheus, Loki and the Kubernetes API, nothing else |
-| Untrusted logs | Log lines and event messages are stripped of control characters and capped; lines that read like instructions (also URL-encoded) are flagged and kept as quarantined data |
+| Network policy | In: the API port only. Out: DNS, Prometheus, Loki, the Kubernetes API and the LLM relay port, nothing else |
+| Untrusted logs | Log lines and event messages are stripped of control characters and capped; lines that read like instructions (also URL-encoded) are flagged and kept as quarantined data, never sent to the model |
+| Untrusted model | The model only proposes. Its answer is checked against the evidence and refused when a check fails; the rules engine cross-checks it |
+| Local model | Ollama listens on the host's loopback; a relay exposes it on the kind network gateway only, not on the LAN |
 | Hardened pod | Non-root, read-only root filesystem, no capabilities, seccomp `RuntimeDefault` |
 
 ### Heimdall API
@@ -157,20 +191,27 @@ Meta-alerts such as `Watchdog` and `InfoInhibitor`, and info alerts, never reach
 |---|---|
 | `POST /api/v1/alerts` | Alertmanager webhook (bearer token) |
 | `GET /api/v1/incidents` | Latest incidents, `?status=open` or `resolved` |
-| `GET /api/v1/incidents/INC-0001` | Alerts, evidence and timeline of one incident |
-| `GET /metrics` | Heimdall's own metrics: alerts received, collection time, source errors, quarantined lines |
+| `GET /api/v1/incidents/INC-0001` | Alerts, evidence, diagnosis and timeline of one incident |
+| `POST /api/v1/incidents/INC-0001/diagnose` | Run the diagnosis again (bearer token), also `make diagnose REF=INC-0001` |
+| `GET /api/v1/llm` | Is the model reachable, and pulled? |
+| `GET /metrics` | Heimdall's own metrics: alerts received, collection time, source errors, quarantined lines, LLM calls by outcome, answer time, tokens, agreement with the rules |
 
 ## Quick start
 
 Requirements: Docker, about 8 GB of free memory, and `make`, `git`, `curl`,
-`openssl`, `python3`.
+`openssl`, `python3`, `socat`. For the diagnosis by LLM: [Ollama](https://ollama.com)
+on the host (on WSL2: Ollama for Windows, with mirrored networking) and the model,
+`ollama pull qwen3.5:4b`. It was built on a laptop GPU with 6 GB of video memory;
+without a GPU, the model runs on the CPU, much more slowly. Without Ollama, Heimdall
+diagnoses with its rules engine only.
 
 ```bash
-make tools    # kind, kubectl and helm at pinned versions, checksums verified
-make up       # about 10 minutes on the first run
-make verify   # end-to-end checks
-make demo     # break Redis on purpose and watch Heimdall open an incident
-make creds    # generated passwords (stored in .secrets/, never committed)
+make tools      # kind, kubectl and helm at pinned versions, checksums verified
+make up         # about 10 minutes on the first run
+make llm-relay  # let Heimdall reach Ollama on the host (systemd service, asks for sudo)
+make verify     # end-to-end checks
+make demo       # break Redis on purpose and watch Heimdall open an incident and diagnose it
+make creds      # generated passwords (stored in .secrets/, never committed)
 ```
 
 | Console | URL |
@@ -188,13 +229,15 @@ new commit, leaving `envs/` (where fixes are merged) untouched.
 `make verify` checks that every Argo CD application is synced and healthy, that the
 smoke test passes through the NodePort, that Prometheus scrapes both API replicas and
 has loaded the alert rules, that Loki receives logs and Kubernetes events, and that
-Heimdall is ready, protected, wired to Alertmanager and limited to read-only access.
+Heimdall is ready, protected, wired to Alertmanager, limited to read-only access and
+able to reach its model.
 
 `make demo` writes an instruction-like line into the API logs, adds light traffic,
 then fills Redis past its 256Mi limit until the kernel kills it, three times. It
 prints the incident Heimdall opened, with its evidence: restarts, `OOMKilled`, memory
 at 100 % of the limit, 5xx errors, warning events, error logs, and the quarantined
-log line.
+log line; then its diagnosis: root cause, hypotheses considered, proposed action, and
+whether the rules engine agrees.
 
 ### Troubleshooting
 
@@ -210,6 +253,14 @@ printf 'fs.inotify.max_user_instances = 512\nfs.inotify.max_user_watches = 52428
 kubectl -n monitoring rollout restart deployment/alloy
 ```
 
+**`make verify` fails on "Heimdall reaches its LLM".** Check each hop: Ollama answers
+on the host (`curl http://127.0.0.1:11434/api/version`), the model is pulled
+(`ollama list`), then `scripts/llm-relay.sh status` tests the relay and compares its
+address with `llm.url` in `gitops/platform/heimdall/values.yaml`. If the kind network
+got another gateway than `172.18.0.1`, put the address it prints in `llm.url` and run
+`make up`. Until then, incidents are diagnosed by the rules engine, and
+`make diagnose REF=INC-0001` runs the LLM again once it is reachable.
+
 ## Repository layout
 
 ```
@@ -219,9 +270,11 @@ gitops/            desired state, pushed to the in-cluster Gitea and synced by A
   platform/        values for the monitoring stack, Grafana dashboards
   charts/          Helm charts: url-shortener, heimdall
   envs/prod/       production values: the file Heimdall will propose changes to
-services/heimdall/ the agent: FastAPI, evidence collector, incident store, tests
+services/heimdall/ the agent: FastAPI, evidence collector, diagnosis (prompt, LLM client,
+                   answer checks, rules engine), incident store, tests
 demo/              url-shortener source code and tests
-scripts/           install-tools, bootstrap, verify, demo-incident; CI helpers
+scripts/           install-tools, bootstrap, llm-relay, verify, demo-incident, diagnose;
+                   CI helpers
 ```
 
 ## CI
@@ -240,7 +293,7 @@ GitLab CI on a self-hosted runner:
 |---|---|---|
 | 1 | Platform base: kind, Gitea, Argo CD, monitoring, logs, demo workload, CI | Done |
 | 2 | Evidence collection: Alertmanager webhook, PromQL, LogQL and events, incident store | Done |
-| 3 | Diagnosis: rules and a local LLM with structured, evidence-cited output | Next |
-| 4 | Remediation: policy-checked patch, pull request, post-sync verification, rollback | |
+| 3 | Diagnosis: rules and a local LLM with structured, evidence-cited output | Done |
+| 4 | Remediation: policy-checked patch, pull request, post-sync verification, rollback | Next |
 | 5 | Chaos Lab and benchmark, web console | |
 | 6 | Demo video and write-up | |

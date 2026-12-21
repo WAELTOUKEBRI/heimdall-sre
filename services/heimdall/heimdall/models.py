@@ -5,6 +5,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from heimdall.diagnosis.models import Diagnosis
+
 SEVERITY_RANK = {"none": 0, "info": 1, "warning": 2, "critical": 3}
 
 
@@ -44,6 +46,7 @@ class Evidence(BaseModel):
     """One fact the diagnosis may cite, as E1, E2... Every claim must point to one."""
 
     id: str
+    check: str = ""  # name of the check that produced it, e.g. "terminations"
     kind: EvidenceKind
     source: EvidenceSource
     title: str
@@ -68,7 +71,7 @@ class IncidentAlert(BaseModel):
 
 class TimelineEntry(BaseModel):
     at: datetime
-    kind: Literal["alert", "evidence", "status"]
+    kind: Literal["alert", "evidence", "diagnosis", "status"]
     message: str
 
 
@@ -84,6 +87,11 @@ class Incident(BaseModel):
     evidence: list[Evidence] = Field(default_factory=list)
     evidence_status: Literal["pending", "complete", "partial", "failed"] = "pending"
     evidence_errors: list[str] = Field(default_factory=list)
+    # Evidence ids stay attached to their check for the life of the incident, so a
+    # diagnosis keeps pointing at the right finding after a refresh adds new ones.
+    evidence_ids: dict[str, str] = Field(default_factory=dict)
+    diagnosis: Diagnosis | None = None
+    diagnosis_status: Literal["pending", "running", "complete", "skipped", "failed"] = "pending"
     timeline: list[TimelineEntry] = Field(default_factory=list)
 
     @property
@@ -107,6 +115,10 @@ class IncidentSummary(BaseModel):
     evidence_count: int
     evidence_status: str
     suspicious_evidence: int
+    diagnosis_status: str
+    diagnosis_source: str | None
+    diagnosis_action: str | None
+    diagnosis_confidence: float | None
 
     @classmethod
     def of(cls, incident: Incident) -> "IncidentSummary":
@@ -123,4 +135,8 @@ class IncidentSummary(BaseModel):
             evidence_count=len(incident.evidence),
             evidence_status=incident.evidence_status,
             suspicious_evidence=sum(1 for e in incident.evidence if e.suspicious),
+            diagnosis_status=incident.diagnosis_status,
+            diagnosis_source=incident.diagnosis.source if incident.diagnosis else None,
+            diagnosis_action=incident.diagnosis.action_label() if incident.diagnosis else None,
+            diagnosis_confidence=incident.diagnosis.confidence if incident.diagnosis else None,
         )

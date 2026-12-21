@@ -1,6 +1,6 @@
 image:
   repository: heimdall
-  tag: "0.1.3"
+  tag: "0.1.5"
   pullPolicy: IfNotPresent
 
 # Namespaces Heimdall investigates. It gets read-only access to these only.
@@ -14,6 +14,20 @@ monitoringNamespace: monitoring
 evidenceWindowMinutes: 15
 # While an incident is open, its evidence is collected again at this interval.
 evidenceRefreshSeconds: 120
+
+# Local LLM served by Ollama, for the diagnosis. An empty url turns it off: Heimdall
+# then diagnoses with its rules engine only. Nothing is sent outside the machine.
+llm:
+  url: ""
+  model: qwen3.5:4b
+  # The first call loads the model into GPU memory: allow for it.
+  timeoutSeconds: 120
+  # Tokens of context. The prompt of an incident takes about 2,000.
+  numCtx: 8192
+  # The network policy lets Heimdall reach this address range and port only.
+  egress:
+    cidr: 172.16.0.0/12
+    port: 11435
 
 # Secret holding the bearer token Alertmanager sends with each webhook call.
 webhookSecret:

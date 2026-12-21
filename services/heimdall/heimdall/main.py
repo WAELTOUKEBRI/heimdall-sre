@@ -1,11 +1,14 @@
 """Heimdall API.
 
-    POST /api/v1/alerts              Alertmanager webhook (bearer token)
-    GET  /api/v1/incidents           latest incidents, newest first
-    GET  /api/v1/incidents/{ref}     one incident: alerts, evidence, timeline
+    POST /api/v1/alerts                      Alertmanager webhook (bearer token)
+    GET  /api/v1/incidents                   latest incidents, newest first
+    GET  /api/v1/incidents/{ref}             one incident: alerts, evidence, diagnosis, timeline
+    POST /api/v1/incidents/{ref}/diagnose    run the diagnosis again (bearer token)
+    GET  /api/v1/llm                         is the local model reachable and pulled?
     GET  /healthz, /readyz, /metrics
 
-Heimdall only reads from the cluster. Nothing here can change a workload.
+Heimdall only reads from the cluster. Nothing here can change a workload: a
+diagnosis proposes an action, it does not apply it.
 """
 
 import hmac
@@ -22,6 +25,9 @@ from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
 from heimdall import metrics
 from heimdall.config import Settings, load_settings
+from heimdall.diagnosis.llm import OllamaClient
+from heimdall.diagnosis.rules import RulesEngine
+from heimdall.diagnosis.service import Diagnoser
 from heimdall.evidence.clients import KubernetesClient, LokiClient, PrometheusClient, ServiceAccountAuth
 from heimdall.evidence.collector import EvidenceCollector
 from heimdall.incidents import IncidentService
@@ -46,7 +52,7 @@ def create_app(
     transports: dict[str, httpx.AsyncBaseTransport] | None = None,
     clock: Callable[[], datetime] | None = None,
 ) -> FastAPI:
-    """Builds the app. Tests pass fake transports for Prometheus, Loki and Kubernetes."""
+    """Builds the app. Tests pass fake transports for Prometheus, Loki, Kubernetes and the LLM."""
     settings = settings or load_settings()
     transports = transports or {}
     timeout = httpx.Timeout(settings.http_timeout_seconds)
@@ -66,6 +72,19 @@ def create_app(
             verify=settings.kubernetes_ca_path if Path(settings.kubernetes_ca_path).exists() else True,
         ),
     }
+    llm = None
+    if settings.llm_url:
+        clients["llm"] = httpx.AsyncClient(
+            base_url=settings.llm_url,
+            timeout=httpx.Timeout(settings.llm_timeout_seconds, connect=5.0),
+            transport=transports.get("llm"),
+        )
+        llm = OllamaClient(
+            clients["llm"],
+            settings.llm_model,
+            num_ctx=settings.llm_num_ctx,
+            keep_alive=settings.llm_keep_alive,
+        )
     clock_kwargs = {"clock": clock} if clock else {}
     collector = EvidenceCollector(
         PrometheusClient(clients["prometheus"]),
@@ -76,12 +95,14 @@ def create_app(
         **clock_kwargs,
     )
     store = IncidentStore(settings.db_path)
+    diagnoser = Diagnoser(RulesEngine(**clock_kwargs), llm, **clock_kwargs)
     service = IncidentService(
         store,
         collector,
         settings.watch_namespaces,
         refresh_seconds=settings.evidence_refresh_seconds,
         refresh_for_minutes=settings.evidence_refresh_for_minutes,
+        diagnoser=diagnoser,
         **clock_kwargs,
     )
 
@@ -92,7 +113,7 @@ def create_app(
         for client in clients.values():
             await client.aclose()
 
-    app = FastAPI(title="Heimdall", version="0.1.3", lifespan=lifespan)
+    app = FastAPI(title="Heimdall", version="0.1.5", lifespan=lifespan)
     app.state.service = service
 
     def require_token(authorization: Annotated[str | None, Header()] = None) -> None:
@@ -142,5 +163,17 @@ def create_app(
         if incident is None:
             raise HTTPException(status_code=404, detail="unknown incident")
         return _incident_document(incident)
+
+    @app.post("/api/v1/incidents/{ref}/diagnose", status_code=202, dependencies=[Depends(require_token)])
+    def rediagnose(ref: str, background: BackgroundTasks):
+        incident = store.get(_parse_ref(ref))
+        if incident is None:
+            raise HTTPException(status_code=404, detail="unknown incident")
+        background.add_task(service.diagnose, incident.id, True)
+        return {"incident": incident.ref, "diagnosing": True}
+
+    @app.get("/api/v1/llm")
+    async def llm_status():
+        return await diagnoser.status()
 
     return app

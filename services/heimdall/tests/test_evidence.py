@@ -66,7 +66,8 @@ def test_incident_evidence_status_reflects_failures(client, cluster):
         "error-logs: loki: HTTP 503 on /loki/api/v1/query_range",
         "instruction-scan: loki: HTTP 503 on /loki/api/v1/query_range",
     ]
-    assert "2 check(s) failed" in incident["timeline"][-1]["message"]
+    collected = [t["message"] for t in incident["timeline"] if t["kind"] == "evidence"]
+    assert "2 check(s) failed" in collected[-1]
 
 
 def test_formatting_helpers():
