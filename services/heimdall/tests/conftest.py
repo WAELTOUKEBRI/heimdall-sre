@@ -9,6 +9,7 @@ replicas, E5 5xx ratio, E6 pods, E7 events, E8 error logs, E9 quarantined text.
 FakeOllama answers /api/chat with a reply the test sets, and records each request.
 """
 
+import base64
 import json
 from datetime import UTC, datetime, timedelta
 
@@ -49,6 +50,11 @@ class FakeCluster:
         self.down: set[str] = set()
         self.hidden: set[str] = set()  # PromQL fragments that return nothing, for now
         self.calls: list[tuple[str, str]] = []
+        # What the Redis StatefulSet runs: changed by tests to play Argo CD applying a merge.
+        self.redis_limit = "256Mi"
+        self.redis_rolled_out = True
+        self.redis_restarts = 3
+        self.redis_ready = False
 
     # ---------- Prometheus ----------
 
@@ -126,7 +132,41 @@ class FakeCluster:
         if request.url.path.endswith("/events"):
             assert request.url.params["fieldSelector"] == "type=Warning"
             return httpx.Response(200, json={"items": self.events()})
-        return httpx.Response(404)
+        if request.url.path == "/apis/apps/v1/namespaces/prod/statefulsets/url-shortener-redis":
+            return httpx.Response(200, json=self.redis_statefulset())
+        if (
+            request.url.path
+            == "/apis/autoscaling/v2/namespaces/prod/horizontalpodautoscalers/url-shortener-api"
+        ):
+            return httpx.Response(200, json={"spec": {"minReplicas": 2, "maxReplicas": 5}})
+        return httpx.Response(404, json={"kind": "Status", "reason": "NotFound"})
+
+    def redis_statefulset(self) -> dict:
+        revision = "rev-2" if self.redis_rolled_out else "rev-1"
+        return {
+            "metadata": {"name": "url-shortener-redis", "generation": 2},
+            "spec": {
+                "replicas": 1,
+                "template": {
+                    "spec": {
+                        "containers": [
+                            {
+                                "name": "redis",
+                                "image": "redis:8.12-alpine",
+                                "resources": {"limits": {"cpu": "250m", "memory": self.redis_limit}},
+                            }
+                        ]
+                    }
+                },
+            },
+            "status": {
+                "observedGeneration": 2,
+                "currentRevision": revision,
+                "updateRevision": "rev-2",
+                "updatedReplicas": 1 if self.redis_rolled_out else 0,
+                "readyReplicas": 1 if self.redis_rolled_out else 0,
+            },
+        }
 
     def pods(self) -> list[dict]:
         api = {
@@ -141,9 +181,9 @@ class FakeCluster:
                 "containerStatuses": [
                     {
                         "name": "redis",
-                        "ready": False,
-                        "restartCount": 3,
-                        "state": {"waiting": {"reason": "CrashLoopBackOff"}},
+                        "ready": self.redis_ready,
+                        "restartCount": self.redis_restarts,
+                        "state": {} if self.redis_ready else {"waiting": {"reason": "CrashLoopBackOff"}},
                         "lastState": {
                             "terminated": {
                                 "reason": "OOMKilled",
@@ -251,6 +291,127 @@ class FakeOllama:
         )
 
 
+PROD_VALUES = """# Production values for the url-shortener demo workload.
+image:
+  repository: url-shortener
+  tag: "0.2.1"
+
+autoscaling:
+  enabled: true
+  maxReplicas: 5
+
+redis:
+  storage: 1Gi
+  resources:
+    limits:
+      cpu: 250m
+      memory: 256Mi  # raised by pull request only
+"""
+VALUES_PATH = "envs/prod/url-shortener/values.yaml"
+POLICY = json.dumps(
+    {
+        "minConfidence": 0.7,
+        "maxMemory": "1Gi",
+        "targets": {
+            "url-shortener-redis/redis": {
+                "file": VALUES_PATH,
+                "paths": {
+                    "raise_memory_limit": "redis.resources.limits.memory",
+                    "raise_cpu_limit": "redis.resources.limits.cpu",
+                },
+            },
+            "url-shortener-api/api": {
+                "file": VALUES_PATH,
+                "paths": {"scale_out": "autoscaling.maxReplicas", "rollback_image": "image.tag"},
+            },
+        },
+    }
+)
+
+
+class FakeGitea:
+    """A Gitea repository in memory: branches of files, file history, pull requests."""
+
+    def __init__(self):
+        self.branches: dict[str, dict[str, str]] = {"main": {VALUES_PATH: PROD_VALUES}}
+        self.history: list[tuple[str, dict[str, str]]] = [("c1", {VALUES_PATH: PROD_VALUES})]
+        self.pulls: dict[int, dict] = {}
+        self.comments: dict[int, list[str]] = {}
+        self.down = False
+        self.requests: list[tuple[str, str]] = []
+
+    @staticmethod
+    def blob(text: str) -> str:
+        return f"blob-{abs(hash(text)) % 10**8}"
+
+    def files_at(self, ref: str) -> dict[str, str] | None:
+        if ref in self.branches:
+            return self.branches[ref]
+        return next((files for sha, files in self.history if sha == ref), None)
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        if self.down:
+            raise httpx.ConnectError("connection refused", request=request)
+        assert request.headers["Authorization"] == "token gitea-test-token"
+        path = request.url.path.removeprefix("/api/v1")
+        self.requests.append((request.method, path))
+        repo = "/repos/heimdall/gitops"
+        if path == "/user":
+            return httpx.Response(200, json={"login": "heimdall-bot"})
+        if path == repo:
+            return httpx.Response(200, json={"permissions": {"admin": False, "push": True, "pull": True}})
+        if path.startswith(f"{repo}/contents/"):
+            file = path.removeprefix(f"{repo}/contents/")
+            if request.method == "GET":
+                files = self.files_at(request.url.params.get("ref", "main"))
+                if files is None or file not in files:
+                    return httpx.Response(404, json={"message": "not found"})
+                text = files[file]
+                return httpx.Response(
+                    200, json={"content": base64.b64encode(text.encode()).decode(), "sha": self.blob(text)}
+                )
+            body = json.loads(request.content)
+            base = self.branches[body["branch"]]
+            if body["sha"] != self.blob(base[file]):
+                return httpx.Response(409, json={"message": "sha does not match"})
+            if body["new_branch"] in self.branches:
+                return httpx.Response(422, json={"message": "branch already exists"})
+            self.branches[body["new_branch"]] = {**base, file: base64.b64decode(body["content"]).decode()}
+            return httpx.Response(201, json={"commit": {"sha": f"c-{body['new_branch']}"}})
+        if path == f"{repo}/commits":
+            shas = [sha for sha, files in reversed(self.history) if request.url.params["path"] in files]
+            return httpx.Response(200, json=[{"sha": sha} for sha in shas])
+        if path == f"{repo}/pulls" and request.method == "POST":
+            body = json.loads(request.content)
+            number = len(self.pulls) + 1
+            self.pulls[number] = {
+                "number": number,
+                "state": "open",
+                "merged": False,
+                # Gitea builds links from the address it was called on: the in-cluster one.
+                "html_url": f"http://gitea-http.gitea.svc.cluster.local:3000/heimdall/gitops/pulls/{number}",
+                **body,
+            }
+            return httpx.Response(201, json=self.pulls[number])
+        if path.startswith(f"{repo}/pulls/"):
+            number = int(path.rsplit("/", 1)[1])
+            return httpx.Response(200, json=self.pulls[number])
+        if path.startswith(f"{repo}/issues/") and path.endswith("/comments"):
+            number = int(path.split("/")[-2])
+            self.comments.setdefault(number, []).append(json.loads(request.content)["body"])
+            return httpx.Response(201, json={})
+        return httpx.Response(404, json={"message": "not found"})
+
+    def merge(self, number: int, by: str = "gitea_admin") -> None:
+        pr = self.pulls[number]
+        self.branches["main"] = dict(self.branches[pr["head"]])
+        self.history.append((f"merge-{number}", dict(self.branches["main"])))
+        pr.update(state="closed", merged=True, merged_at="2026-12-10T14:10:00Z", merged_by={"login": by})
+
+    def close(self, number: int) -> None:
+        self.pulls[number].update(state="closed")
+
+
 class Clock:
     def __init__(self):
         self.now = NOW
@@ -298,6 +459,33 @@ def llm_client(settings, cluster, clock, ollama):
     with_llm = Settings(**{**settings.__dict__, "llm_url": "http://ollama.test"})
     transports = {**cluster.transports(), "llm": httpx.MockTransport(ollama)}
     with TestClient(create_app(with_llm, transports=transports, clock=clock)) as test_client:
+        yield test_client
+
+
+@pytest.fixture
+def gitea() -> FakeGitea:
+    return FakeGitea()
+
+
+def remediation_settings(settings: Settings, **extra) -> Settings:
+    return Settings(
+        **{
+            **settings.__dict__,
+            "gitea_url": "http://gitea.test",
+            "gitea_public_url": "http://localhost:3300",
+            "gitea_token": "gitea-test-token",
+            "remediation_policy": POLICY,
+            "remediation_poll_seconds": 0,
+            **extra,
+        }
+    )
+
+
+@pytest.fixture
+def remediation_client(settings, cluster, clock, gitea):
+    transports = {**cluster.transports(), "gitea": httpx.MockTransport(gitea)}
+    app = create_app(remediation_settings(settings), transports=transports, clock=clock)
+    with TestClient(app) as test_client:
         yield test_client
 
 

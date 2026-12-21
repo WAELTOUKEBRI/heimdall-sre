@@ -5,10 +5,11 @@
     GET  /api/v1/incidents/{ref}             one incident: alerts, evidence, diagnosis, timeline
     POST /api/v1/incidents/{ref}/diagnose    run the diagnosis again (bearer token)
     GET  /api/v1/llm                         is the local model reachable and pulled?
+    GET  /api/v1/remediation                 can Heimdall open pull requests on the GitOps repo?
     GET  /healthz, /readyz, /metrics
 
-Heimdall only reads from the cluster. Nothing here can change a workload: a
-diagnosis proposes an action, it does not apply it.
+Heimdall only reads from the cluster. Nothing here can change a workload: a change
+is a pull request on the GitOps repository, which only a human can merge.
 """
 
 import hmac
@@ -32,6 +33,9 @@ from heimdall.evidence.clients import KubernetesClient, LokiClient, PrometheusCl
 from heimdall.evidence.collector import EvidenceCollector
 from heimdall.incidents import IncidentService
 from heimdall.models import AlertmanagerPayload, Incident, IncidentSummary
+from heimdall.remediation.gitea import GiteaClient
+from heimdall.remediation.policy import Policy
+from heimdall.remediation.service import Remediator
 from heimdall.store import IncidentStore
 
 
@@ -52,7 +56,7 @@ def create_app(
     transports: dict[str, httpx.AsyncBaseTransport] | None = None,
     clock: Callable[[], datetime] | None = None,
 ) -> FastAPI:
-    """Builds the app. Tests pass fake transports for Prometheus, Loki, Kubernetes and the LLM."""
+    """Builds the app. Tests pass fake transports for Prometheus, Loki, Kubernetes, the LLM and Gitea."""
     settings = settings or load_settings()
     transports = transports or {}
     timeout = httpx.Timeout(settings.http_timeout_seconds)
@@ -86,6 +90,23 @@ def create_app(
             keep_alive=settings.llm_keep_alive,
         )
     clock_kwargs = {"clock": clock} if clock else {}
+    remediator = None
+    if settings.gitea_url and settings.gitea_token:
+        clients["gitea"] = httpx.AsyncClient(
+            base_url=settings.gitea_url,
+            timeout=httpx.Timeout(10.0),
+            transport=transports.get("gitea"),
+            headers={"Authorization": f"token {settings.gitea_token}"},
+        )
+        remediator = Remediator(
+            GiteaClient(clients["gitea"], settings.gitea_repo, public_url=settings.gitea_public_url),
+            KubernetesClient(clients["kubernetes"]),
+            Policy.from_json(settings.remediation_policy),
+            verify_minutes=settings.verify_minutes,
+            rollout_minutes=settings.rollout_minutes,
+            console_url=settings.console_url,
+            **clock_kwargs,
+        )
     collector = EvidenceCollector(
         PrometheusClient(clients["prometheus"]),
         LokiClient(clients["loki"]),
@@ -103,17 +124,19 @@ def create_app(
         refresh_seconds=settings.evidence_refresh_seconds,
         refresh_for_minutes=settings.evidence_refresh_for_minutes,
         diagnoser=diagnoser,
+        remediator=remediator,
         **clock_kwargs,
     )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
+        service.start_following(settings.remediation_poll_seconds)
         yield
         await service.shutdown()
         for client in clients.values():
             await client.aclose()
 
-    app = FastAPI(title="Heimdall", version="0.1.5", lifespan=lifespan)
+    app = FastAPI(title="Heimdall", version="0.2.1", lifespan=lifespan)
     app.state.service = service
 
     def require_token(authorization: Annotated[str | None, Header()] = None) -> None:
@@ -175,5 +198,11 @@ def create_app(
     @app.get("/api/v1/llm")
     async def llm_status():
         return await diagnoser.status()
+
+    @app.get("/api/v1/remediation")
+    async def remediation_status():
+        if remediator is None:
+            return {"enabled": False, "reachable": False}
+        return await remediator.status()
 
     return app

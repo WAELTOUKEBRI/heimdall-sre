@@ -101,3 +101,24 @@ class KubernetesClient:
             {"fieldSelector": "type=Warning"},
         )
         return body.get("items", [])
+
+    async def _get_or_none(self, path: str) -> dict | None:
+        try:
+            return await _get_json(self._client, "kubernetes", path)
+        except SourceError as err:
+            if "HTTP 404" in str(err):
+                return None
+            raise
+
+    async def workload(self, namespace: str, name: str) -> tuple[str, dict] | None:
+        """("statefulset" or "deployment", object), or None when neither exists."""
+        for kind, plural in (("statefulset", "statefulsets"), ("deployment", "deployments")):
+            obj = await self._get_or_none(f"/apis/apps/v1/namespaces/{namespace}/{plural}/{name}")
+            if obj is not None:
+                return kind, obj
+        return None
+
+    async def hpa(self, namespace: str, name: str) -> dict | None:
+        return await self._get_or_none(
+            f"/apis/autoscaling/v2/namespaces/{namespace}/horizontalpodautoscalers/{name}"
+        )

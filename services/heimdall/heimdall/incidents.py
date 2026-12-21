@@ -10,6 +10,9 @@ Each collection that brings new findings is followed by a diagnosis (step 3): th
 first one as soon as the evidence is in, then an update whenever a refresh adds a
 finding. Evidence ids are kept per check for the whole incident, so what a diagnosis
 cites does not shift when a refresh adds or drops a finding.
+
+The first diagnosis the policy accepts becomes a pull request (step 4), and a
+background loop follows it until the change is verified or turned down.
 """
 
 import asyncio
@@ -30,6 +33,8 @@ from heimdall.models import (
     IncidentAlert,
     TimelineEntry,
 )
+from heimdall.remediation.policy import PolicyRefusal
+from heimdall.remediation.service import FOLLOW_ERRORS, Remediator
 from heimdall.store import IncidentStore
 
 ACTIONABLE_SEVERITIES = {"warning", "critical"}
@@ -62,10 +67,13 @@ class IncidentService:
         refresh_seconds: float = 0,
         refresh_for_minutes: int = 15,
         diagnoser: Diagnoser | None = None,
+        remediator: Remediator | None = None,
     ):
         self.store = store
         self.collector = collector
         self.diagnoser = diagnoser
+        self.remediator = remediator
+        self._follow_task: asyncio.Task | None = None
         self.watch_namespaces = set(watch_namespaces)
         self.clock = clock
         self.refresh_seconds = refresh_seconds
@@ -254,6 +262,80 @@ class IncidentService:
                 TimelineEntry(at=self.clock(), kind="diagnosis", message=f"{label} by {describe(diagnosis)}")
             )
         self.store.save(incident)
+        if diagnosis is not None:
+            await self.remediate(incident_id)
+
+    # ---------- remediation ----------
+
+    async def remediate(self, incident_id: int) -> None:
+        """Opens a pull request for the incident's diagnosis, once, when the policy allows it."""
+        if self.remediator is None:
+            return
+        incident = self.store.get(incident_id)
+        if incident is None or incident.remediation is not None or incident.status != "open":
+            return
+        remediation, note = None, None
+        try:
+            remediation = await self.remediator.propose(incident)
+        except PolicyRefusal as reason:
+            metrics.REMEDIATIONS.labels("skipped").inc()
+            note = f"No pull request: {reason}"
+        except FOLLOW_ERRORS as err:
+            metrics.REMEDIATIONS.labels("error").inc()
+            note = f"Pull request not opened: {err}"
+
+        incident = self.store.get(incident_id)
+        if incident is None:
+            return
+        now = self.clock()
+        if remediation is not None:
+            incident.remediation = remediation
+            pr = remediation.pull_request
+            incident.timeline.append(
+                TimelineEntry(
+                    at=now,
+                    kind="remediation",
+                    message=f"Pull request #{pr.number} opened: {remediation.change.key} "
+                    f"{remediation.change.old} -> {remediation.change.new} ({pr.url})",
+                )
+            )
+        elif note != incident.remediation_note:  # say it once, not at every diagnosis update
+            incident.remediation_note = note
+            incident.timeline.append(TimelineEntry(at=now, kind="remediation", message=note))
+        self.store.save(incident)
+
+    async def follow_remediations(self) -> None:
+        """One pass over the active remediations."""
+        if self.remediator is None:
+            return
+        for incident in self.store.list(limit=200):
+            remediation = incident.remediation
+            if remediation is None or not remediation.active:
+                continue
+            try:
+                messages = await self.remediator.follow(remediation, incident.namespace)
+            except FOLLOW_ERRORS:
+                continue  # Gitea or the API server is unreachable: try again next pass
+            current = self.store.get(incident.id)
+            if current is None:
+                continue
+            current.remediation = remediation
+            now = self.clock()
+            current.timeline += [TimelineEntry(at=now, kind="remediation", message=m) for m in messages]
+            self.store.save(current)
+
+    def start_following(self, every_seconds: float) -> None:
+        if self.remediator is None or every_seconds <= 0 or self._follow_task is not None:
+            return
+        self._follow_task = asyncio.get_running_loop().create_task(self._follow_loop(every_seconds))
+
+    async def _follow_loop(self, every_seconds: float) -> None:
+        while True:
+            await asyncio.sleep(every_seconds)
+            try:
+                await self.follow_remediations()
+            except Exception:  # never let the loop die: log and carry on
+                log.exception("remediation follow-up failed")
 
     # ---------- periodic refresh while the incident is open ----------
 
@@ -284,6 +366,8 @@ class IncidentService:
 
     async def shutdown(self) -> None:
         tasks = list(self._refresh_tasks.values())
+        if self._follow_task is not None:
+            tasks.append(self._follow_task)
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)

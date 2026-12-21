@@ -1,7 +1,7 @@
 # In: the API port only (Alertmanager webhooks, the console).
 # Out: cluster DNS, Prometheus and Loki in the monitoring namespace, the
-# Kubernetes API server and, when set, the local LLM relay on the host. Nothing
-# else, so a compromised agent cannot call out.
+# Kubernetes API server and, when set, the local LLM relay on the host and Gitea.
+# Nothing else, so a compromised agent cannot call out.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -48,5 +48,14 @@ spec:
             cidr: {{ .Values.llm.egress.cidr }}
       ports:
         - port: {{ .Values.llm.egress.port }} # LLM relay (scripts/llm-relay.sh)
+          protocol: TCP
+    {{- end }}
+    {{- if .Values.gitea.url }}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.gitea.namespace }}
+      ports:
+        - port: {{ .Values.gitea.port }} # Gitea API, for pull requests
           protocol: TCP
     {{- end }}

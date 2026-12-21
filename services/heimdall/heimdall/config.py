@@ -30,6 +30,21 @@ class Settings:
     llm_timeout_seconds: float = 120
     llm_num_ctx: int = 8192
     llm_keep_alive: str = "30m"
+    # Remediation by pull request on the GitOps repository in Gitea. Without a URL and
+    # a token, Heimdall diagnoses but proposes no change.
+    gitea_url: str = ""
+    # Gitea as humans reach it, for pull request links. Gitea builds its own links from
+    # the address it was called on, which is the in-cluster one for Heimdall.
+    gitea_public_url: str = ""
+    gitea_repo: str = "heimdall/gitops"
+    gitea_token: str = ""
+    # JSON: targets (workload/container -> file and keys) and the policy limits.
+    remediation_policy: str = ""
+    remediation_poll_seconds: float = 30
+    verify_minutes: int = 5
+    rollout_minutes: int = 10
+    # Where humans reach Heimdall, for links in pull requests.
+    console_url: str = "http://localhost:4000"
 
 
 def load_settings(env=None) -> Settings:
@@ -59,4 +74,15 @@ def load_settings(env=None) -> Settings:
         llm_timeout_seconds=float(env.get("HEIMDALL_LLM_TIMEOUT_SECONDS", defaults.llm_timeout_seconds)),
         llm_num_ctx=int(env.get("HEIMDALL_LLM_NUM_CTX", defaults.llm_num_ctx)),
         llm_keep_alive=env.get("HEIMDALL_LLM_KEEP_ALIVE", defaults.llm_keep_alive).strip(),
+        gitea_url=env.get("HEIMDALL_GITEA_URL", defaults.gitea_url).strip(),
+        gitea_public_url=env.get("HEIMDALL_GITEA_PUBLIC_URL", defaults.gitea_public_url).strip().rstrip("/"),
+        gitea_repo=env.get("HEIMDALL_GITEA_REPO", defaults.gitea_repo).strip(),
+        gitea_token=env.get("HEIMDALL_GITEA_TOKEN", defaults.gitea_token).strip(),
+        remediation_policy=env.get("HEIMDALL_REMEDIATION_POLICY", defaults.remediation_policy),
+        remediation_poll_seconds=float(
+            env.get("HEIMDALL_REMEDIATION_POLL_SECONDS", defaults.remediation_poll_seconds)
+        ),
+        verify_minutes=int(env.get("HEIMDALL_VERIFY_MINUTES", defaults.verify_minutes)),
+        rollout_minutes=int(env.get("HEIMDALL_ROLLOUT_MINUTES", defaults.rollout_minutes)),
+        console_url=env.get("HEIMDALL_CONSOLE_URL", defaults.console_url).strip().rstrip("/"),
     )

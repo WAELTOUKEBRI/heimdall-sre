@@ -1,10 +1,10 @@
 .DEFAULT_GOAL := help
 SHELL := /bin/bash
 
-.PHONY: help tools up llm-relay verify demo incidents diagnose status creds down test lint
+.PHONY: help tools up llm-relay verify demo demo-verify incidents diagnose status creds down test lint
 
 help: ## Show the available targets
-	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  \033[1m%-10s\033[0m %s\n", $$1, $$2}'
+	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  \033[1m%-12s\033[0m %s\n", $$1, $$2}'
 
 tools: ## Install kind, kubectl and helm (pinned, checksum-verified) into ~/.local/bin
 	@scripts/install-tools.sh
@@ -18,8 +18,11 @@ llm-relay: ## Let Heimdall reach Ollama on the host (systemd service, asks for s
 verify: ## Run the end-to-end checks against the running lab
 	@scripts/verify.sh
 
-demo: ## Break Redis on purpose and watch Heimdall open an incident with evidence
+demo: ## Break Redis on purpose: Heimdall diagnoses it and opens a pull request
 	@scripts/demo-incident.sh
+
+demo-verify: ## After merging Heimdall's pull request: replay the load, see the verdict
+	@scripts/demo-verify.sh
 
 incidents: ## List Heimdall's incidents
 	@curl -fsS http://localhost:4000/api/v1/incidents | python3 -m json.tool

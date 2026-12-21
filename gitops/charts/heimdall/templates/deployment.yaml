@@ -65,6 +65,31 @@ spec:
               value: {{ .numCtx | quote }}
             {{- end }}
             {{- end }}
+            {{- if .Values.gitea.url }}
+            - name: HEIMDALL_GITEA_URL
+              value: {{ .Values.gitea.url | quote }}
+            - name: HEIMDALL_GITEA_REPO
+              value: {{ .Values.gitea.repo | quote }}
+            - name: HEIMDALL_GITEA_PUBLIC_URL
+              value: {{ .Values.gitea.publicUrl | quote }}
+            - name: HEIMDALL_GITEA_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.gitea.tokenSecret.name }}
+                  key: {{ .Values.gitea.tokenSecret.key }}
+                  # Without the bot token, Heimdall still diagnoses and proposes no change.
+                  optional: true
+            - name: HEIMDALL_REMEDIATION_POLICY
+              value: {{ .Values.remediation.policy | toJson | quote }}
+            - name: HEIMDALL_REMEDIATION_POLL_SECONDS
+              value: {{ .Values.remediation.pollSeconds | quote }}
+            - name: HEIMDALL_VERIFY_MINUTES
+              value: {{ .Values.remediation.verifyMinutes | quote }}
+            - name: HEIMDALL_ROLLOUT_MINUTES
+              value: {{ .Values.remediation.rolloutMinutes | quote }}
+            - name: HEIMDALL_CONSOLE_URL
+              value: {{ .Values.remediation.consoleUrl | quote }}
+            {{- end }}
           readinessProbe:
             httpGet:
               path: /readyz

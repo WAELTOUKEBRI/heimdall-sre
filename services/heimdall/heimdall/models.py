@@ -6,6 +6,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from heimdall.diagnosis.models import Diagnosis
+from heimdall.remediation.models import Remediation
 
 SEVERITY_RANK = {"none": 0, "info": 1, "warning": 2, "critical": 3}
 
@@ -71,7 +72,7 @@ class IncidentAlert(BaseModel):
 
 class TimelineEntry(BaseModel):
     at: datetime
-    kind: Literal["alert", "evidence", "diagnosis", "status"]
+    kind: Literal["alert", "evidence", "diagnosis", "remediation", "status"]
     message: str
 
 
@@ -92,6 +93,9 @@ class Incident(BaseModel):
     evidence_ids: dict[str, str] = Field(default_factory=dict)
     diagnosis: Diagnosis | None = None
     diagnosis_status: Literal["pending", "running", "complete", "skipped", "failed"] = "pending"
+    # At most one remediation per incident; the note says why none was proposed.
+    remediation: Remediation | None = None
+    remediation_note: str | None = None
     timeline: list[TimelineEntry] = Field(default_factory=list)
 
     @property
@@ -119,6 +123,8 @@ class IncidentSummary(BaseModel):
     diagnosis_source: str | None
     diagnosis_action: str | None
     diagnosis_confidence: float | None
+    remediation_status: str | None
+    pull_request: str | None
 
     @classmethod
     def of(cls, incident: Incident) -> "IncidentSummary":
@@ -139,4 +145,6 @@ class IncidentSummary(BaseModel):
             diagnosis_source=incident.diagnosis.source if incident.diagnosis else None,
             diagnosis_action=incident.diagnosis.action_label() if incident.diagnosis else None,
             diagnosis_confidence=incident.diagnosis.confidence if incident.diagnosis else None,
+            remediation_status=incident.remediation.status if incident.remediation else None,
+            pull_request=incident.remediation.pull_request.url if incident.remediation else None,
         )

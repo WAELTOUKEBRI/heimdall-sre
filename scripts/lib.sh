@@ -126,6 +126,19 @@ YAML
   done
 }
 
+# demo_redis <args>: redis-cli in the demo's Redis pod.
+demo_redis() { kubectl -n prod exec url-shortener-redis-0 -c redis -- redis-cli "$@"; }
+
+# demo_redis_restore <appendonly>: removes the demo's chaos:* keys, then puts persistence
+# back as it was. Safe to call twice, and on a Redis that just restarted. Prints the
+# number of keys removed. KEYS is fine on this small demo database, not on a real one.
+demo_redis_restore() {
+  local removed
+  removed="$(demo_redis EVAL "local n = 0 for _, k in ipairs(redis.call('KEYS', 'chaos:*')) do redis.call('DEL', k) n = n + 1 end return n" 0 2>/dev/null || echo 0)"
+  demo_redis CONFIG SET appendonly "${1:-yes}" >/dev/null 2>&1 || true
+  printf '%s' "${removed:-0}"
+}
+
 # print_incident <ref>: an incident as a human reads it: alerts, evidence, diagnosis, timeline.
 print_incident() {
   INCIDENT_JSON="$(curl -fsS "${HEIMDALL:-http://localhost:4000}/api/v1/incidents/$1")" python3 - <<'PY'
@@ -180,6 +193,19 @@ if d:
               f"confidence {r['confidence']})")
 else:
     print(f"Diagnosis: {i.get('diagnosis_status', 'pending')}")
+
+r = i.get("remediation")
+if r:
+    c = r["change"]
+    print(f"Remediation ({r['status']}): {c['key']} {c['old']} -> {c['new']} in {c['file']}")
+    print(f"  Pull request #{r['pull_request']['number']}: {r['pull_request']['url']}")
+    print(f"  Rule: {r['rationale']}")
+    if r.get("revert"):
+        print(f"  Revert #{r['revert']['number']}: {r['revert']['url']}")
+    if r.get("verdict"):
+        print(wrap(r["verdict"], "  "))
+elif i.get("remediation_note"):
+    print(f"Remediation: {i['remediation_note']}")
 print("Timeline:")
 for t in i["timeline"]:
     print(f"  {t['at'][11:19]}  {t['message']}")

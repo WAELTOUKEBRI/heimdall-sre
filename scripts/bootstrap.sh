@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds the Heimdall lab on a local kind cluster, in seven steps:
-#   kind cluster -> images -> secrets -> Gitea -> GitOps repo -> Argo CD -> root app
+#   kind cluster -> images -> secrets -> Gitea -> GitOps repo (+ Heimdall's bot) -> Argo CD -> root app
 # This is the only imperative part of the lab: once the root app exists, Argo CD
 # deploys everything else from the GitOps repository in Gitea.
 # Safe to run again, and the way to update a running lab: each step checks what
@@ -17,12 +17,14 @@ CLUSTER="heimdall"
 # image tag -> build context
 IMAGES=(
   "url-shortener:0.2.1 demo/url-shortener"
-  "heimdall:0.1.5 services/heimdall"
+  "heimdall:0.2.1 services/heimdall"
 )
 GITEA_URL="http://localhost:3300"
 GITEA_USER="gitea_admin"
 GITOPS_ORG="heimdall"
 GITOPS_REPO="gitops"
+# Heimdall's Gitea user: pushes branches and opens pull requests, cannot touch main.
+GITEA_BOT="heimdall-bot"
 SECRETS_DIR="$ROOT/.secrets"
 SYNC_TIMEOUT="${SYNC_TIMEOUT:-900}"
 
@@ -96,6 +98,65 @@ sync_gitops_platform() {
   rm -rf "$tmp"
 }
 
+# bot_token_works <token>: the token in the cluster still opens Gitea's API.
+bot_token_works() {
+  [ -n "$1" ] && [ "$(printf 'header = "Authorization: token %s"\n' "$1" |
+    curl -sS -o /dev/null -w '%{http_code}' -K - "$GITEA_URL/api/v1/user")" = 200 ]
+}
+
+# ensure_gitea_bot: the heimdall-bot user, write access to the GitOps repository, and
+# an API token in the secret heimdall/heimdall-gitea. The bot's password is random,
+# used once to create the token, and never stored.
+ensure_gitea_bot() {
+  local token password status response
+  token="$(kubectl -n heimdall get secret heimdall-gitea -o jsonpath='{.data.token}' 2>/dev/null | base64 -d || true)"
+  password="$(random_password)"
+  status="$(gitea_api POST /admin/users "{\"username\":\"$GITEA_BOT\",\"email\":\"$GITEA_BOT@heimdall.local\",\"password\":\"$password\",\"must_change_password\":false,\"login_name\":\"$GITEA_BOT\",\"source_id\":0}")"
+  case "$status" in 201 | 422) ;; *) die "could not create the Gitea user $GITEA_BOT (HTTP $status)" ;; esac
+  status="$(gitea_api PUT "/repos/$GITOPS_ORG/$GITOPS_REPO/collaborators/$GITEA_BOT" '{"permission":"write"}')"
+  [ "$status" = 204 ] || die "could not give $GITEA_BOT write access to $GITOPS_ORG/$GITOPS_REPO (HTTP $status)"
+  if bot_token_works "$token"; then
+    ok "$GITEA_BOT: write access to $GITOPS_ORG/$GITOPS_REPO, token in heimdall/heimdall-gitea"
+    return
+  fi
+  # New token: reset the password (the user may predate this run), replace the old token.
+  status="$(gitea_api PATCH "/admin/users/$GITEA_BOT" "{\"password\":\"$password\",\"must_change_password\":false,\"login_name\":\"$GITEA_BOT\",\"source_id\":0}")"
+  [ "$status" = 200 ] || die "could not reset the password of $GITEA_BOT (HTTP $status)"
+  printf 'user = "%s:%s"\n' "$GITEA_BOT" "$password" |
+    curl -sS -o /dev/null -K - -X DELETE "$GITEA_URL/api/v1/users/$GITEA_BOT/tokens/heimdall" || true
+  response="$(printf 'user = "%s:%s"\n' "$GITEA_BOT" "$password" |
+    curl -sS -K - -X POST -H 'Content-Type: application/json' \
+      -d '{"name":"heimdall","scopes":["write:repository","write:issue","read:user"]}' \
+      "$GITEA_URL/api/v1/users/$GITEA_BOT/tokens")"
+  token="$(printf '%s' "$response" | python3 -c 'import json, sys; print(json.load(sys.stdin).get("sha1", ""))' 2>/dev/null || true)"
+  [ -n "$token" ] || die "could not create an API token for $GITEA_BOT"
+  kubectl apply -f - >/dev/null <<YAML
+apiVersion: v1
+kind: Secret
+metadata:
+  name: heimdall-gitea
+  namespace: heimdall
+type: Opaque
+stringData:
+  token: "$token"
+YAML
+  # A running Heimdall reads the token at start: restart it if it exists already.
+  kubectl -n heimdall rollout restart deployment/heimdall >/dev/null 2>&1 || true
+  ok "$GITEA_BOT: write access to $GITOPS_ORG/$GITOPS_REPO, new token in heimdall/heimdall-gitea"
+}
+
+# protect_main: only the admin (a human) pushes to main and merges pull requests.
+protect_main() {
+  local body status
+  body="{\"rule_name\":\"main\",\"branch_name\":\"main\",\"enable_push\":true,\"enable_push_whitelist\":true,\"push_whitelist_usernames\":[\"$GITEA_USER\"],\"enable_force_push\":true,\"enable_force_push_allowlist\":true,\"force_push_allowlist_usernames\":[\"$GITEA_USER\"],\"enable_merge_whitelist\":true,\"merge_whitelist_usernames\":[\"$GITEA_USER\"]}"
+  status="$(gitea_api POST "/repos/$GITOPS_ORG/$GITOPS_REPO/branch_protections" "$body")"
+  if [ "$status" != 201 ]; then
+    status="$(gitea_api PATCH "/repos/$GITOPS_ORG/$GITOPS_REPO/branch_protections/main" "$body")"
+    [ "$status" = 200 ] || die "could not protect main (HTTP $status)"
+  fi
+  ok "main protected: only $GITEA_USER pushes and merges"
+}
+
 wait_for_apps() {
   local expected waited=0 states total healthy
   expected=$(($(find "$ROOT/gitops/apps" -name '*.yaml' | wc -l) + 1)) # + the root app
@@ -158,6 +219,8 @@ if [ "$(repo_is_empty)" = "true" ] || [ "${RESEED:-0}" = 1 ]; then
 else
   sync_gitops_platform
 fi
+ensure_gitea_bot
+protect_main
 
 step "6/7" "Argo CD $ARGOCD_CHART_VERSION"
 helm repo add argo https://argoproj.github.io/argo-helm --force-update >/dev/null

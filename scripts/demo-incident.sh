@@ -7,8 +7,9 @@
 #      kernel OOMKills it; three rounds (ROUNDS=n to change).
 #      Persistence is paused during the fill, so after each restart Redis reloads
 #      only its real data: nothing to clean up afterwards.
-#   4. Heimdall is polled until the new incident has its evidence and its diagnosis
-#      (by the local LLM, cross-checked by the rules engine), then printed.
+#   4. Heimdall is polled until the new incident has its evidence, its diagnosis (by
+#      the local LLM, cross-checked by the rules engine) and its pull request, then
+#      printed. Merging the pull request is up to you; then run make demo-verify.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -22,6 +23,7 @@ ROUNDS="${ROUNDS:-3}"
 TIMEOUT="${TIMEOUT:-600}"
 REDIS=(kubectl -n prod exec url-shortener-redis-0 -c redis -- redis-cli)
 TRAFFIC_PID=""
+APPENDONLY=""  # Redis persistence before the fill, restored on exit
 
 stop_traffic() {
   if [ -n "$TRAFFIC_PID" ]; then
@@ -29,7 +31,15 @@ stop_traffic() {
     TRAFFIC_PID=""
   fi
 }
-trap stop_traffic EXIT
+cleanup() {
+  stop_traffic
+  # Interrupted mid-fill, Redis would keep the demo data and run without persistence.
+  if [ -n "$APPENDONLY" ]; then
+    demo_redis_restore "$APPENDONLY" >/dev/null
+    APPENDONLY=""
+  fi
+}
+trap cleanup EXIT
 
 incident_refs() {
   curl -fsS "$HEIMDALL/api/v1/incidents?limit=200" |
@@ -51,6 +61,7 @@ for i in json.load(sys.stdin):
 
 fill_until_killed() {
   local batch script
+  [ -n "$APPENDONLY" ] || APPENDONLY="$("${REDIS[@]}" CONFIG GET appendonly | tail -n 1)"
   "${REDIS[@]}" CONFIG SET appendonly no >/dev/null
   for batch in $(seq 1 60); do
     script="for i=1,100 do redis.call('SET','chaos:$batch:'..i,string.rep('x',100000)) end return 'ok'"
@@ -134,10 +145,26 @@ while case "$(diagnosis_status "$ref")" in pending | running) true ;; *) false ;
   sleep 10
   waited=$((waited + 10))
 done
+# The pull request is opened right after the diagnosis.
+remediation_known() {
+  curl -fsS "$HEIMDALL/api/v1/incidents/$1" |
+    python3 -c 'import json, sys; i = json.load(sys.stdin); sys.exit(0 if i["remediation"] or i["remediation_note"] else 1)'
+}
+waited=0
+until remediation_known "$ref" || [ "$waited" -ge 60 ]; do
+  sleep 5
+  waited=$((waited + 5))
+done
 print_incident "$ref"
 
 echo
-info "Heimdall proposes, it changes nothing: step 4 turns the action into a pull request."
+pr_url="$(curl -fsS "$HEIMDALL/api/v1/incidents/$ref" |
+  python3 -c 'import json, sys; r = json.load(sys.stdin)["remediation"]; print(r["pull_request"]["url"] if r else "")')"
+if [ -n "$pr_url" ]; then
+  info "Heimdall changed nothing: it opened a pull request, and only a human can merge it."
+  info "  1. Review it, then merge it as gitea_admin (password: make creds): $pr_url"
+  info "  2. Run 'make demo-verify': it replays the load and shows Heimdall's verdict."
+fi
 info "Alerts that fire later join $ref, its evidence is collected again and the diagnosis updated:"
 info "  curl -s $HEIMDALL/api/v1/incidents/$ref | python3 -m json.tool"
 info "It closes by itself once every alert has resolved (about 10 minutes)."

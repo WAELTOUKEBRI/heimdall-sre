@@ -5,6 +5,7 @@
 #   Metrics:     Prometheus scrapes both API replicas and has loaded the alert rules
 #   Logs:        Loki has received logs from the prod namespace
 #   Heimdall:    ready, webhook protected, alerts routed to it, read-only access, LLM reachable
+#   GitOps PRs:  Heimdall's bot can open pull requests, main only accepts a human's merge
 #   Consoles:    Argo CD, Grafana and Gitea answer
 set -euo pipefail
 
@@ -122,6 +123,31 @@ llm_ready() {
   return 1
 }
 
+# Heimdall writes to Gitea as heimdall-bot: push branches and open pull requests only.
+bot_ready() {
+  curl -fsS --max-time 15 http://localhost:4000/api/v1/remediation | python3 -c '
+import json, sys
+s = json.load(sys.stdin)
+ok = s.get("reachable") and s.get("bot") == "heimdall-bot" and s.get("can_push") and not s.get("is_admin")
+if not ok:
+    print(f"  remediation status: {s}", file=sys.stderr)
+sys.exit(0 if ok else 1)'
+}
+
+main_protected() {
+  local password
+  password="$(kubectl -n gitea get secret gitea-admin -o jsonpath='{.data.password}' | base64 -d)"
+  printf 'user = "gitea_admin:%s"\n' "$password" |
+    curl -fsS -K - http://localhost:3300/api/v1/repos/heimdall/gitops/branch_protections/main |
+    python3 -c '
+import json, sys
+p = json.load(sys.stdin)
+admin = ["gitea_admin"]
+ok = (p.get("enable_push_whitelist") and p.get("push_whitelist_usernames") == admin
+      and p.get("enable_merge_whitelist") and p.get("merge_whitelist_usernames") == admin)
+sys.exit(0 if ok else 1)'
+}
+
 can() { kubectl auth can-i "$@" --as="$HEIMDALL_SA" >/dev/null 2>&1; }
 cannot() { ! can "$@"; }
 
@@ -156,6 +182,10 @@ check "Heimdall cannot read Secrets" cannot get secrets -n prod
 check "Heimdall cannot change workloads" cannot patch deployments -n prod
 check "Heimdall cannot delete pods" cannot delete pods -n prod
 check "Heimdall cannot read other namespaces" cannot list pods -n monitoring
+
+step "GitOps PRs" "remediation by pull request"
+check "Heimdall opens pull requests as heimdall-bot (write, not admin)" bot_ready
+check "main is protected: only gitea_admin pushes and merges" main_protected
 
 step "Consoles" "web interfaces"
 check "Argo CD answers on :8080" curl -fsS -o /dev/null http://localhost:8080/healthz

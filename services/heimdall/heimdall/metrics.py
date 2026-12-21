@@ -64,3 +64,10 @@ RULES_AGREEMENT = Counter(
     ["agree"],
     registry=registry,
 )
+REMEDIATIONS = Counter(
+    "heimdall_remediations_total",
+    "Remediation steps, by event (proposed, skipped, error, merged, declined, applied, verified, "
+    "not_fixed, rollout_failed, reverted).",
+    ["event"],
+    registry=registry,
+)

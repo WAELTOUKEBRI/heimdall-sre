@@ -1,6 +1,6 @@
 image:
   repository: heimdall
-  tag: "0.1.5"
+  tag: "0.2.1"
   pullPolicy: IfNotPresent
 
 # Namespaces Heimdall investigates. It gets read-only access to these only.
@@ -28,6 +28,40 @@ llm:
   egress:
     cidr: 172.16.0.0/12
     port: 11435
+
+# Remediation by pull request on the GitOps repository. Off while gitea.url is empty.
+# Heimdall writes to Gitea as a bot that can push branches and open pull requests;
+# main stays protected, so only a human merges.
+gitea:
+  url: ""
+  # Gitea as humans reach it, for the links in incidents and pull requests.
+  publicUrl: ""
+  repo: heimdall/gitops
+  # Namespace of Gitea, for the network policy.
+  namespace: gitea
+  port: 3000
+  # Secret holding the bot's API token (created by scripts/bootstrap.sh).
+  tokenSecret:
+    name: heimdall-gitea
+    key: token
+
+remediation:
+  # Interval between two checks of the open pull requests and of the cluster.
+  pollSeconds: 30
+  # After the change is live, how long the workload must run without a restart.
+  verifyMinutes: 5
+  # How long a merged change may take to roll out before Heimdall proposes a revert.
+  rolloutMinutes: 10
+  # Where humans reach Heimdall, for links in pull requests.
+  consoleUrl: http://localhost:4000
+  # What may be changed, where, and within which limits. Heimdall edits only the
+  # keys listed here, by fixed rules (see heimdall/remediation/policy.py).
+  policy:
+    minConfidence: 0.7
+    maxMemory: 1Gi
+    maxCpu: "1"
+    maxReplicas: 10
+    targets: {}
 
 # Secret holding the bearer token Alertmanager sends with each webhook call.
 webhookSecret:
