@@ -307,6 +307,33 @@ diagnosis Heimdall kept right, and is the pull request right (or absent, for the
 alarm). Every run goes to `chaos/results.jsonl`, and `docs/benchmark.md` lists them
 all, failures included.
 
+### Results: 12 runs on the laptop (21 to 22 December 2026)
+
+| Scenario | Runs | Model right | Rules right | Kept diagnosis right | Pull request right |
+|---|---|---|---|---|---|
+| `false-alarm` | 3 | n/a | n/a | 3/3 | 3/3 |
+| `redis-oom` | 3 | 3/3 | 3/3 | 3/3 | 3/3 |
+| `api-memory-too-low` | 3 | 3/3 | 3/3 | 3/3 | 3/3 |
+| `bad-image` | 3 | **0/3** | 3/3 | **0/3** | **0/3** |
+| **all** | 12 | 6/9 | 9/9 | 9/12 | 9/12 |
+
+Every fault was detected, and the diagnosis took 8 s from the incident (median). The
+false alarm found no evidence: no diagnosis, no pull request, three times out of three.
+Each run, with its evidence and the model's own words, is in
+[`docs/benchmark.md`](docs/benchmark.md) and `chaos/results.jsonl`.
+
+**`bad-image` fails three times out of three, the same way.** The model states the
+cause correctly ("cannot pull the image url-shortener:0.9.9-missing") and then
+proposes `investigate` instead of a rollback. The rules engine proposes the rollback
+every time. They disagree, so Heimdall opens no pull request and leaves the decision
+to a human: wrong, but safe. Across these 12 runs and the 5 of the first one, Heimdall
+never opened a wrong pull request.
+
+A likely reason, to test next: the evidence shows a pod that cannot pull its image,
+but nothing says that a commit changed the image two minutes earlier. The model sees a
+broken reference, not a new version to roll back. Adding the workload's recent changes
+to the evidence, then running `bad-image` again, will tell.
+
 ```bash
 make chaos                      # the scenarios
 make chaos SCENARIO=bad-image   # one run
