@@ -10,12 +10,13 @@ service is healthy again.
 The AI never writes to the cluster. Every change goes through Git, policy checks
 and a human review.
 
-> **Status: step 4 of 6.** Heimdall turns alerts into incidents backed by numbered
-> evidence, diagnoses them with a local LLM checked against that evidence and
+> **Status: step 5 of 6, in progress.** Heimdall turns alerts into incidents backed by
+> numbered evidence, diagnoses them with a local LLM checked against that evidence and
 > cross-checked by a rules engine, and proposes the fix as a pull request on the
 > GitOps repository. After a human merges it, Heimdall verifies it in the cluster, and
-> proposes a revert if the rollout fails. The Chaos Lab benchmark and the web console
-> (step 5) come next.
+> proposes a revert if the rollout fails. The Chaos Lab measures all of it: with
+> Heimdall 0.3.2, 12 runs out of 12 right, and no wrong pull request in 32 runs since
+> the first. The web console comes next.
 
 ## See it run
 
@@ -309,7 +310,7 @@ diagnosis Heimdall kept right, and is the pull request right (or absent, for the
 alarm). Every run goes to `chaos/results.jsonl`, and `docs/benchmark.md` lists them
 all, failures included.
 
-### Results: 15 runs on the laptop (21 to 22 December 2026)
+### Results: 27 runs on the laptop (21 to 22 December 2026)
 
 | Heimdall | Scenario | Runs | Model right | Rules right | Kept diagnosis right | Pull request right |
 |---|---|---|---|---|---|---|
@@ -318,32 +319,41 @@ all, failures included.
 | 0.3.0 | `api-memory-too-low` | 3 | 3/3 | 3/3 | 3/3 | 3/3 |
 | 0.3.0 | `bad-image` | 3 | **0/3** | 3/3 | **0/3** | **0/3** |
 | 0.3.1 | `bad-image` | 3 | 2/3 | 3/3 | 2/3 | 2/3 |
+| 0.3.2 | `false-alarm` | 3 | n/a | n/a | 3/3 | 3/3 |
+| 0.3.2 | `redis-oom` | 3 | 3/3 | 3/3 | 3/3 | 3/3 |
+| 0.3.2 | `api-memory-too-low` | 3 | 3/3 | 3/3 | 3/3 | 3/3 |
+| 0.3.2 | `bad-image` | 3 | **3/3** | 3/3 | **3/3** | **3/3** |
 
-Every fault was detected, and the diagnosis took 8 s from the incident (median). The
-false alarm found no evidence: no diagnosis, no pull request, three times out of three.
-Each run, with its evidence and the model's own words, is in
+Every fault was detected, and the diagnosis took 9 s from the incident (median). Each
+run, with its evidence and the model's own words, is in
 [`docs/benchmark.md`](docs/benchmark.md) and `chaos/results.jsonl`.
 
-**`bad-image` fails three times out of three, the same way.** The model states the
-cause correctly ("cannot pull the image url-shortener:0.9.9-missing") and then
-proposes `investigate` instead of a rollback. The rules engine proposes the rollback
-every time. They disagree, so Heimdall opens no pull request and leaves the decision
-to a human: wrong, but safe. Across all 20 runs so far, the 5 of the first one
-included, Heimdall never opened a wrong pull request.
+**`bad-image`, in three measured steps.**
 
-A likely reason: the evidence showed a pod that cannot pull its image, but nothing
-said that a commit had changed the image two minutes earlier. The model saw a broken
-reference, not a new version to roll back. Heimdall 0.3.1 adds that missing fact, a
-"Recent changes" finding read from the Deployment's ReplicaSets, and changes nothing
-else: not the prompt, not the model, not the rules.
+1. **0.3.0, 0/3.** The model stated the cause correctly ("cannot pull the image
+   url-shortener:0.9.9-missing") and then proposed `investigate` instead of a rollback.
+   The rules engine proposed the rollback every time; they disagreed, so Heimdall
+   opened no pull request and left the decision to a human. Wrong, but safe.
+2. **0.3.1, 2/3: the missing fact.** The evidence showed a pod that cannot pull its
+   image, but nothing said that a commit had changed the image two minutes earlier.
+   0.3.1 adds a "Recent changes" finding, read from the Deployment's ReplicaSets, and
+   changes nothing else. In all three runs the model now writes that the failure
+   "occurred immediately after a revision rollout changed the image tag"; twice it
+   proposes the rollback, once it still answers `investigate`.
+3. **0.3.2, 3/3: a clearer rule.** The prompt now says that an action is only a
+   proposal a human reviews, that `investigate` is for problems no action fixes, and
+   that an image that cannot be pulled right after a "Recent changes" image change
+   means: roll back to the previous image. Only the prompt changed. `bad-image` went to
+   3/3, and the full benchmark ran again to check the other scenarios: no regression.
 
-**The fix, measured: 0/3 to 2/3.** In all three runs with 0.3.1, the model now writes
-that the failure "occurred immediately after a revision rollout changed the image
-tag". Twice it proposes the rollback, the rules confirm it, and Heimdall opens the
-right pull request, back to 0.2.1. The third time it still answers `investigate`:
-safe again, no pull request. Three runs is a small sample: it shows that the missing
-fact mattered, not that the problem is solved. `docs/benchmark.md` keeps the runs of
-each version apart.
+Across all 32 runs, the 5 of the first one included, Heimdall never opened a wrong pull
+request.
+
+What this does not show: three runs per scenario is a small sample, and four
+scenarios are few. The false alarm never reaches the model, since it brings no
+evidence: it shows that Heimdall does not act on an alert alone, not that the more
+decisive 0.3.2 prompt stays cautious when the evidence is noisy. A false alarm with
+unrelated noise in the evidence is the next scenario to add.
 
 ```bash
 make chaos                      # the scenarios

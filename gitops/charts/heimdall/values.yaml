@@ -1,6 +1,6 @@
 image:
   repository: heimdall
-  tag: "0.3.1"
+  tag: "0.3.2"
   pullPolicy: IfNotPresent
 
 # Namespaces Heimdall investigates. It gets read-only access to these only.

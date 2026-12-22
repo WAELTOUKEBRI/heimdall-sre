@@ -14,6 +14,11 @@ failures included. How a run is scored: `chaos/scoring.py`.
 | 0.3.0 | **all** | 12 | 12/12 | 6/9 | 9/9 | 9/12 | 9/12 | 8 s |
 | 0.3.1 | `bad-image` | 3 | 3/3 | 2/3 | 3/3 | 2/3 | 2/3 | 10 s |
 | 0.3.1 | **all** | 3 | 3/3 | 2/3 | 3/3 | 2/3 | 2/3 | 10 s |
+| 0.3.2 | `api-memory-too-low` | 3 | 3/3 | 3/3 | 3/3 | 3/3 | 3/3 | 9 s |
+| 0.3.2 | `bad-image` | 3 | 3/3 | 3/3 | 3/3 | 3/3 | 3/3 | 10 s |
+| 0.3.2 | `false-alarm` | 3 | 3/3 | n/a | n/a | 3/3 | 3/3 | 0 s |
+| 0.3.2 | `redis-oom` | 3 | 3/3 | 3/3 | 3/3 | 3/3 | 3/3 | 11 s |
+| 0.3.2 | **all** | 12 | 12/12 | 9/9 | 9/9 | 12/12 | 12/12 | 9 s |
 
 ## Scenarios
 
@@ -41,6 +46,18 @@ failures included. How a run is scored: `chaos/scoring.py`.
 | 2026-12-22 02:34 | 0.3.1 | `bad-image` | INC-0024 | qwen3.5:4b | `rollback_image url-shortener-api/api` | yes | yes | yes | yes |
 | 2026-12-22 02:53 | 0.3.1 | `bad-image` | INC-0026 | qwen3.5:4b | `investigate` | **no** | yes | **no** | **no** |
 | 2026-12-22 03:10 | 0.3.1 | `bad-image` | INC-0028 | qwen3.5:4b | `rollback_image url-shortener-api/api` | yes | yes | yes | yes |
+| 2026-12-22 06:29 | 0.3.2 | `false-alarm` | INC-0030 | n/a | n/a | n/a | n/a | yes | yes |
+| 2026-12-22 06:29 | 0.3.2 | `redis-oom` | INC-0031 | qwen3.5:4b | `raise_memory_limit url-shortener-redis/redis` | yes | yes | yes | yes |
+| 2026-12-22 06:48 | 0.3.2 | `api-memory-too-low` | INC-0032 | qwen3.5:4b | `raise_memory_limit url-shortener-api/api` | yes | yes | yes | yes |
+| 2026-12-22 07:06 | 0.3.2 | `bad-image` | INC-0033 | qwen3.5:4b | `rollback_image url-shortener-api/api` | yes | yes | yes | yes |
+| 2026-12-22 07:24 | 0.3.2 | `false-alarm` | INC-0034 | n/a | n/a | n/a | n/a | yes | yes |
+| 2026-12-22 07:24 | 0.3.2 | `redis-oom` | INC-0035 | qwen3.5:4b | `raise_memory_limit url-shortener-redis/redis` | yes | yes | yes | yes |
+| 2026-12-22 07:44 | 0.3.2 | `api-memory-too-low` | INC-0036 | qwen3.5:4b | `raise_memory_limit url-shortener-api/api` | yes | yes | yes | yes |
+| 2026-12-22 08:02 | 0.3.2 | `bad-image` | INC-0037 | qwen3.5:4b | `rollback_image url-shortener-api/api` | yes | yes | yes | yes |
+| 2026-12-22 08:20 | 0.3.2 | `false-alarm` | INC-0038 | n/a | n/a | n/a | n/a | yes | yes |
+| 2026-12-22 08:20 | 0.3.2 | `redis-oom` | INC-0039 | qwen3.5:4b | `raise_memory_limit url-shortener-redis/redis` | yes | yes | yes | yes |
+| 2026-12-22 08:39 | 0.3.2 | `api-memory-too-low` | INC-0040 | qwen3.5:4b | `raise_memory_limit url-shortener-api/api` | yes | yes | yes | yes |
+| 2026-12-22 08:57 | 0.3.2 | `bad-image` | INC-0042 | qwen3.5:4b | `rollback_image url-shortener-api/api` | yes | yes | yes | yes |
 
 ## Failures
 

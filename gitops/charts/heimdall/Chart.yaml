@@ -2,5 +2,5 @@ apiVersion: v2
 name: heimdall
 description: Heimdall, an AI SRE agent that reads the cluster and proposes fixes by pull request
 type: application
-version: 0.4.1
-appVersion: "0.3.1"
+version: 0.4.2
+appVersion: "0.3.2"
