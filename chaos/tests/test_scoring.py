@@ -187,14 +187,23 @@ def test_report():
             },
         ),
     ]
-    text = render(runs, {"redis-oom": "Redis filled past its limit", "bad-image": "missing image tag"})
-    assert "| `bad-image` | 2 | 1/2 | 0/1 | 1/1 | 1/1 | 1/1 | 12 s |" in text
-    assert "| **all** | 3 | 2/3 | 1/2 | 2/2 | 2/2 | 2/2 | 12 s |" in text
+    later = run(
+        "bad-image",
+        "2026-12-22T09:00:00+00:00",
+        {"llm_correct": True, "rules_correct": True, "final_correct": True, "pr_correct": True},
+        {"model": "qwen3.5:4b", "source": "llm", "action_label": "rollback_image url-shortener-api/api"},
+    )
+    later["heimdall"] = "0.3.1"
+    text = render([*runs, later], {"redis-oom": "Redis filled past its limit", "bad-image": "missing image tag"})
+    assert "| 0.3.0 | `bad-image` | 2 | 1/2 | 0/1 | 1/1 | 1/1 | 1/1 | 12 s |" in text
+    assert "| 0.3.0 | **all** | 3 | 2/3 | 1/2 | 2/2 | 2/2 | 2/2 | 12 s |" in text
+    assert "| 0.3.1 | `bad-image` | 1 | 1/1 | 1/1 | 1/1 | 1/1 | 1/1 | 12 s |" in text
+    assert text.index("| 0.3.0 | **all**") < text.index("| 0.3.1 | `bad-image`")
     assert "- `redis-oom`: Redis filled past its limit" in text
     assert (
-        "| 2026-12-21 20:00 | `redis-oom` | INC-0007 | qwen3.5:4b | `raise_memory_limit url-shortener-redis/redis` |"
-        in text
-    )
+        "| 2026-12-21 20:00 | 0.3.0 | `redis-oom` | INC-0007 | qwen3.5:4b | "
+        "`raise_memory_limit url-shortener-redis/redis` |"
+    ) in text
     assert "2026-12-21 20:20 `bad-image`: model answer refused" in text
     assert "2026-12-21 20:40 `bad-image`: no incident: the fault was not detected" in text
     assert "No run yet" in render([], {})

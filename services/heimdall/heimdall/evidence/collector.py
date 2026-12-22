@@ -108,6 +108,55 @@ def restart_steps(values: list[float]) -> int:
     return round(total)
 
 
+def _revision(rs: dict) -> int | None:
+    value = rs["metadata"].get("annotations", {}).get("deployment.kubernetes.io/revision")
+    return int(value) if value and value.isdigit() else None
+
+
+def _parse_time(text: str | None) -> datetime | None:
+    return datetime.fromisoformat(text.replace("Z", "+00:00")) if text else None
+
+
+def _rollout_started(rs: dict, events: list[dict]) -> datetime | None:
+    """The last time the Deployment scaled this ReplicaSet up, else when it was created."""
+    name = rs["metadata"]["name"]
+    times = [
+        _parse_time(e.get("lastTimestamp") or e.get("eventTime") or e["metadata"].get("creationTimestamp"))
+        for e in events
+        if f"replica set {name} " in e.get("message", "") and "Scaled up" in e.get("message", "")
+    ]
+    times = [t for t in times if t is not None]
+    return max(times) if times else _parse_time(rs["metadata"].get("creationTimestamp"))
+
+
+def _template_changes(before: dict, after: dict) -> list[str]:
+    def containers(rs: dict) -> dict[str, dict]:
+        spec = rs.get("spec", {}).get("template", {}).get("spec", {})
+        return {c["name"]: c for c in spec.get("containers", [])}
+
+    old, new = containers(before), containers(after)
+    changes = []
+    for name in sorted(set(old) & set(new)):
+        a, b = old[name], new[name]
+        if a.get("image") != b.get("image"):
+            changes.append(f"container {name}: image {a.get('image')} -> {b.get('image')}")
+        for kind in ("limits", "requests"):
+            for resource in ("memory", "cpu"):
+                x = a.get("resources", {}).get(kind, {}).get(resource)
+                y = b.get("resources", {}).get(kind, {}).get(resource)
+                if x != y:
+                    changes.append(f"container {name}: {resource} {kind[:-1]} {x} -> {y}")
+    for name in sorted(set(new) - set(old)):
+        changes.append(f"container {name} added")
+    for name in sorted(set(old) - set(new)):
+        changes.append(f"container {name} removed")
+    return changes
+
+
+def _ago(minutes: float) -> str:
+    return "less than a minute ago" if minutes < 1 else f"{minutes:.0f} min ago"
+
+
 def _points(values: list) -> list[list[float]]:
     return [[float(ts), float(v)] for ts, v in values if v not in ("NaN", "+Inf", "-Inf")]
 
@@ -132,6 +181,7 @@ class EvidenceCollector:
     def checks(self) -> list[tuple[str, Check]]:
         """The checks, in the order their findings are numbered."""
         return [
+            ("changes", self.check_changes),
             ("restarts", self.check_restarts),
             ("terminations", self.check_terminations),
             ("memory", self.check_memory),
@@ -412,6 +462,64 @@ class EvidenceCollector:
             "Pods not ready or restarting",
             f"GET /api/v1/namespaces/{ns}/pods",
             "; ".join(parts) + ".",
+            rows,
+        )
+
+    async def check_changes(self, ns: str) -> Finding | None:
+        """What a Deployment changed in its last rollout, when it started within the
+        window: image, memory and CPU limits and requests, container by container. It is
+        read from the ReplicaSets (the revision before and the current one), and timed by
+        the rollout's ScalingReplicaSet event, so a version deployed again is seen too."""
+        replicasets, events = await asyncio.gather(
+            self.kubernetes.replicasets(ns), self.kubernetes.rollout_events(ns)
+        )
+        since = self.clock() - self.window
+        by_deployment: dict[str, list[dict]] = {}
+        for rs in replicasets:
+            owner = next(
+                (
+                    o["name"]
+                    for o in rs["metadata"].get("ownerReferences", [])
+                    if o.get("kind") == "Deployment"
+                ),
+                None,
+            )
+            if owner and _revision(rs) is not None:
+                by_deployment.setdefault(owner, []).append(rs)
+        rows = []
+        for deployment, sets in sorted(by_deployment.items()):
+            sets.sort(key=_revision, reverse=True)
+            if len(sets) < 2:
+                continue
+            current, previous = sets[0], sets[1]
+            started = _rollout_started(current, events)
+            if started is None or started < since:
+                continue
+            changes = _template_changes(previous, current)
+            if changes:
+                rows.append(
+                    {
+                        "deployment": deployment,
+                        "revision": _revision(current),
+                        "previous_revision": _revision(previous),
+                        "started_at": started.isoformat(),
+                        "minutes_ago": round((self.clock() - started).total_seconds() / 60, 1),
+                        "changes": changes,
+                    }
+                )
+        if not rows:
+            return None
+        parts = [
+            f"{r['deployment']} rolled out revision {r['revision']} {_ago(r['minutes_ago'])} "
+            f"(was {r['previous_revision']}): {'; '.join(r['changes'])}"
+            for r in rows
+        ]
+        return Finding(
+            "resource",
+            "kubernetes",
+            "Recent changes",
+            f"GET /apis/apps/v1/namespaces/{ns}/replicasets, ScalingReplicaSet events",
+            ". ".join(parts) + ".",
             rows,
         )
 

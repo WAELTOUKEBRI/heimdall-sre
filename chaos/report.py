@@ -31,6 +31,10 @@ def _seconds(values: list) -> str:
     return f"{statistics.median(known):.0f} s" if known else "n/a"
 
 
+def _version_key(version: str) -> tuple:
+    return tuple(int(part) if part.isdigit() else 0 for part in version.split("."))
+
+
 def _mark(value) -> str:
     return {True: "yes", False: "**no**", None: "n/a"}[value]
 
@@ -46,37 +50,42 @@ def render(runs: list[dict], scenarios: dict[str, str]) -> str:
     if not runs:
         return "\n".join([*lines, "No run yet: `make benchmark`.", ""])
 
-    by_scenario: dict[str, list[dict]] = defaultdict(list)
+    # Runs recorded before the version was stored were all made with Heimdall 0.3.0.
+    by_version: dict[str, dict[str, list[dict]]] = defaultdict(lambda: defaultdict(list))
     for run in runs:
-        by_scenario[run["scenario"]].append(run)
+        by_version[run.get("heimdall", "0.3.0")][run["scenario"]].append(run)
 
     lines += [
         "## Summary",
         "",
-        "| Scenario | Runs | Detected | " + " | ".join(t for _, t in QUESTIONS) + " | Time to diagnosis |",
-        "|---|---|---|" + "---|" * len(QUESTIONS) + "---|",
+        "| Heimdall | Scenario | Runs | Detected | " + " | ".join(t for _, t in QUESTIONS) + " | Time to diagnosis |",
+        "|---|---|---|---|" + "---|" * len(QUESTIONS) + "---|",
     ]
-    totals: dict[str, list] = defaultdict(list)
-    for name in sorted(by_scenario):
-        group = by_scenario[name]
-        detected = [r["incident"] is not None for r in group]
-        cells = []
-        for key, _ in QUESTIONS:
-            values = [r["score"][key] for r in group]
-            totals[key] += values
-            cells.append(_rate(values))
-        totals["detected"] += detected
-        totals["time"] += [r.get("time_to_diagnosis_s") for r in group]
+    for version in sorted(by_version, key=_version_key):
+        scenarios_run = by_version[version]
+        totals: dict[str, list] = defaultdict(list)
+        group_runs = [r for name in scenarios_run for r in scenarios_run[name]]
+        for name in sorted(scenarios_run):
+            group = scenarios_run[name]
+            detected = [r["incident"] is not None for r in group]
+            cells = []
+            for key, _ in QUESTIONS:
+                values = [r["score"][key] for r in group]
+                totals[key] += values
+                cells.append(_rate(values))
+            totals["detected"] += detected
+            totals["time"] += [r.get("time_to_diagnosis_s") for r in group]
+            lines.append(
+                f"| {version} | `{name}` | {len(group)} | {_rate(detected)} | "
+                + " | ".join(cells)
+                + f" | {_seconds([r.get('time_to_diagnosis_s') for r in group])} |"
+            )
         lines.append(
-            f"| `{name}` | {len(group)} | {_rate(detected)} | "
-            + " | ".join(cells)
-            + f" | {_seconds([r.get('time_to_diagnosis_s') for r in group])} |"
+            f"| {version} | **all** | {len(group_runs)} | {_rate(totals['detected'])} | "
+            + " | ".join(_rate(totals[key]) for key, _ in QUESTIONS)
+            + f" | {_seconds(totals['time'])} |"
         )
-    lines.append(
-        f"| **all** | {len(runs)} | {_rate(totals['detected'])} | "
-        + " | ".join(_rate(totals[key]) for key, _ in QUESTIONS)
-        + f" | {_seconds(totals['time'])} |"
-    )
+    by_scenario = {run["scenario"] for run in runs}
 
     lines += ["", "## Scenarios", ""]
     for name in sorted(by_scenario):
@@ -86,17 +95,17 @@ def render(runs: list[dict], scenarios: dict[str, str]) -> str:
         "",
         "## Runs",
         "",
-        "| When (UTC) | Scenario | Incident | Answered by | Action kept | "
+        "| When (UTC) | Heimdall | Scenario | Incident | Answered by | Action kept | "
         + " | ".join(t for _, t in QUESTIONS)
         + " |",
-        "|---|---|---|---|---|" + "---|" * len(QUESTIONS),
+        "|---|---|---|---|---|---|" + "---|" * len(QUESTIONS),
     ]
     for run in runs:
         diagnosis = (run.get("incident") or {}).get("diagnosis") or {}
         action = f"`{diagnosis['action_label']}`" if diagnosis.get("action_label") else "n/a"
         who = diagnosis.get("model") or diagnosis.get("source") or "n/a"
         lines.append(
-            f"| {run['started_at'][:16].replace('T', ' ')} | `{run['scenario']}` "
+            f"| {run['started_at'][:16].replace('T', ' ')} | {run.get('heimdall', '0.3.0')} | `{run['scenario']}` "
             f"| {(run.get('incident') or {}).get('ref', 'none')} | {who} | {action} | "
             + " | ".join(_mark(run["score"][key]) for key, _ in QUESTIONS)
             + " |"

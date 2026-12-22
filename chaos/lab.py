@@ -150,6 +150,10 @@ class Lab:
     def _auth(self) -> dict:
         return {"Authorization": f"Bearer {self.token}"}
 
+    def heimdall_version(self) -> str:
+        code, body = http("GET", f"{HEIMDALL}/openapi.json")
+        return body["info"]["version"] if code == 200 else "unknown"
+
     def incidents(self, status: str | None = None) -> list[dict]:
         query = f"?status={status}&limit=200" if status else "?limit=200"
         code, body = http("GET", f"{HEIMDALL}/api/v1/incidents{query}")
@@ -564,6 +568,7 @@ def run_once(lab: Lab, scenario: Scenario) -> dict:
     snap = snapshot(incident)
     record = {
         "scenario": scenario.name,
+        "heimdall": lab.heimdall_version(),
         "started_at": started.isoformat(),
         "inject_s": round(injected, 1),
         "detected_s": round(detected, 1) if detected else None,

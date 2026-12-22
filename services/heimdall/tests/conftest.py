@@ -55,6 +55,9 @@ class FakeCluster:
         self.redis_rolled_out = True
         self.redis_restarts = 3
         self.redis_ready = False
+        # Deployment rollouts: none by default, so no "Recent changes" finding.
+        self.replicasets: list[dict] = []
+        self.rollout_events: list[dict] = []
 
     # ---------- Prometheus ----------
 
@@ -130,8 +133,12 @@ class FakeCluster:
         if request.url.path.endswith("/pods"):
             return httpx.Response(200, json={"items": self.pods()})
         if request.url.path.endswith("/events"):
+            if request.url.params["fieldSelector"] == "reason=ScalingReplicaSet":
+                return httpx.Response(200, json={"items": self.rollout_events})
             assert request.url.params["fieldSelector"] == "type=Warning"
             return httpx.Response(200, json={"items": self.events()})
+        if request.url.path == "/apis/apps/v1/namespaces/prod/replicasets":
+            return httpx.Response(200, json={"items": self.replicasets})
         if request.url.path == "/apis/apps/v1/namespaces/prod/statefulsets/url-shortener-redis":
             return httpx.Response(200, json=self.redis_statefulset())
         if (

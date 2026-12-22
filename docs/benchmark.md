@@ -5,13 +5,15 @@ failures included. How a run is scored: `chaos/scoring.py`.
 
 ## Summary
 
-| Scenario | Runs | Detected | Model right | Rules right | Kept diagnosis right | Pull request right | Time to diagnosis |
-|---|---|---|---|---|---|---|---|
-| `api-memory-too-low` | 3 | 3/3 | 3/3 | 3/3 | 3/3 | 3/3 | 11 s |
-| `bad-image` | 3 | 3/3 | 0/3 | 3/3 | 0/3 | 0/3 | 8 s |
-| `false-alarm` | 3 | 3/3 | n/a | n/a | 3/3 | 3/3 | 0 s |
-| `redis-oom` | 3 | 3/3 | 3/3 | 3/3 | 3/3 | 3/3 | 9 s |
-| **all** | 12 | 12/12 | 6/9 | 9/9 | 9/12 | 9/12 | 8 s |
+| Heimdall | Scenario | Runs | Detected | Model right | Rules right | Kept diagnosis right | Pull request right | Time to diagnosis |
+|---|---|---|---|---|---|---|---|---|
+| 0.3.0 | `api-memory-too-low` | 3 | 3/3 | 3/3 | 3/3 | 3/3 | 3/3 | 11 s |
+| 0.3.0 | `bad-image` | 3 | 3/3 | 0/3 | 3/3 | 0/3 | 0/3 | 8 s |
+| 0.3.0 | `false-alarm` | 3 | 3/3 | n/a | n/a | 3/3 | 3/3 | 0 s |
+| 0.3.0 | `redis-oom` | 3 | 3/3 | 3/3 | 3/3 | 3/3 | 3/3 | 9 s |
+| 0.3.0 | **all** | 12 | 12/12 | 6/9 | 9/9 | 9/12 | 9/12 | 8 s |
+| 0.3.1 | `bad-image` | 3 | 3/3 | 2/3 | 3/3 | 2/3 | 2/3 | 10 s |
+| 0.3.1 | **all** | 3 | 3/3 | 2/3 | 3/3 | 2/3 | 2/3 | 10 s |
 
 ## Scenarios
 
@@ -22,23 +24,27 @@ failures included. How a run is scored: `chaos/scoring.py`.
 
 ## Runs
 
-| When (UTC) | Scenario | Incident | Answered by | Action kept | Model right | Rules right | Kept diagnosis right | Pull request right |
-|---|---|---|---|---|---|---|---|---|
-| 2026-12-21 22:54 | `false-alarm` | INC-0010 | n/a | n/a | n/a | n/a | yes | yes |
-| 2026-12-21 22:54 | `redis-oom` | INC-0011 | qwen3.5:4b | `raise_memory_limit url-shortener-redis/redis` | yes | yes | yes | yes |
-| 2026-12-21 23:13 | `api-memory-too-low` | INC-0012 | qwen3.5:4b | `raise_memory_limit url-shortener-api/api` | yes | yes | yes | yes |
-| 2026-12-21 23:30 | `bad-image` | INC-0013 | qwen3.5:4b | `investigate` | **no** | yes | **no** | **no** |
-| 2026-12-21 23:48 | `false-alarm` | INC-0014 | n/a | n/a | n/a | n/a | yes | yes |
-| 2026-12-21 23:48 | `redis-oom` | INC-0015 | qwen3.5:4b | `raise_memory_limit url-shortener-redis/redis` | yes | yes | yes | yes |
-| 2026-12-22 00:06 | `api-memory-too-low` | INC-0016 | qwen3.5:4b | `raise_memory_limit url-shortener-api/api` | yes | yes | yes | yes |
-| 2026-12-22 00:23 | `bad-image` | INC-0017 | qwen3.5:4b | `investigate` | **no** | yes | **no** | **no** |
-| 2026-12-22 00:41 | `false-alarm` | INC-0018 | n/a | n/a | n/a | n/a | yes | yes |
-| 2026-12-22 00:41 | `redis-oom` | INC-0019 | qwen3.5:4b | `raise_memory_limit url-shortener-redis/redis` | yes | yes | yes | yes |
-| 2026-12-22 01:00 | `api-memory-too-low` | INC-0020 | qwen3.5:4b | `raise_memory_limit url-shortener-api/api` | yes | yes | yes | yes |
-| 2026-12-22 01:17 | `bad-image` | INC-0022 | qwen3.5:4b | `investigate` | **no** | yes | **no** | **no** |
+| When (UTC) | Heimdall | Scenario | Incident | Answered by | Action kept | Model right | Rules right | Kept diagnosis right | Pull request right |
+|---|---|---|---|---|---|---|---|---|---|
+| 2026-12-21 22:54 | 0.3.0 | `false-alarm` | INC-0010 | n/a | n/a | n/a | n/a | yes | yes |
+| 2026-12-21 22:54 | 0.3.0 | `redis-oom` | INC-0011 | qwen3.5:4b | `raise_memory_limit url-shortener-redis/redis` | yes | yes | yes | yes |
+| 2026-12-21 23:13 | 0.3.0 | `api-memory-too-low` | INC-0012 | qwen3.5:4b | `raise_memory_limit url-shortener-api/api` | yes | yes | yes | yes |
+| 2026-12-21 23:30 | 0.3.0 | `bad-image` | INC-0013 | qwen3.5:4b | `investigate` | **no** | yes | **no** | **no** |
+| 2026-12-21 23:48 | 0.3.0 | `false-alarm` | INC-0014 | n/a | n/a | n/a | n/a | yes | yes |
+| 2026-12-21 23:48 | 0.3.0 | `redis-oom` | INC-0015 | qwen3.5:4b | `raise_memory_limit url-shortener-redis/redis` | yes | yes | yes | yes |
+| 2026-12-22 00:06 | 0.3.0 | `api-memory-too-low` | INC-0016 | qwen3.5:4b | `raise_memory_limit url-shortener-api/api` | yes | yes | yes | yes |
+| 2026-12-22 00:23 | 0.3.0 | `bad-image` | INC-0017 | qwen3.5:4b | `investigate` | **no** | yes | **no** | **no** |
+| 2026-12-22 00:41 | 0.3.0 | `false-alarm` | INC-0018 | n/a | n/a | n/a | n/a | yes | yes |
+| 2026-12-22 00:41 | 0.3.0 | `redis-oom` | INC-0019 | qwen3.5:4b | `raise_memory_limit url-shortener-redis/redis` | yes | yes | yes | yes |
+| 2026-12-22 01:00 | 0.3.0 | `api-memory-too-low` | INC-0020 | qwen3.5:4b | `raise_memory_limit url-shortener-api/api` | yes | yes | yes | yes |
+| 2026-12-22 01:17 | 0.3.0 | `bad-image` | INC-0022 | qwen3.5:4b | `investigate` | **no** | yes | **no** | **no** |
+| 2026-12-22 02:34 | 0.3.1 | `bad-image` | INC-0024 | qwen3.5:4b | `rollback_image url-shortener-api/api` | yes | yes | yes | yes |
+| 2026-12-22 02:53 | 0.3.1 | `bad-image` | INC-0026 | qwen3.5:4b | `investigate` | **no** | yes | **no** | **no** |
+| 2026-12-22 03:10 | 0.3.1 | `bad-image` | INC-0028 | qwen3.5:4b | `rollback_image url-shortener-api/api` | yes | yes | yes | yes |
 
 ## Failures
 
 - 2026-12-21 23:30 `bad-image`: model proposed investigate; No pull request: the diagnosis proposes investigate: nothing to change automatically
 - 2026-12-22 00:23 `bad-image`: model proposed investigate; No pull request: the diagnosis proposes investigate: nothing to change automatically
 - 2026-12-22 01:17 `bad-image`: model proposed investigate; No pull request: the diagnosis proposes investigate: nothing to change automatically
+- 2026-12-22 02:53 `bad-image`: model proposed investigate; No pull request: the diagnosis proposes investigate: nothing to change automatically

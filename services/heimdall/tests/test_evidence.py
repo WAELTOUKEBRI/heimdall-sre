@@ -1,4 +1,5 @@
 import asyncio
+from datetime import datetime, timedelta
 
 import httpx
 import pytest
@@ -28,7 +29,7 @@ def test_healthy_namespace_yields_no_evidence():
     result = collect(FakeCluster(healthy=True))
     assert result.evidence == []
     assert result.errors == []
-    assert result.checks_run == 11
+    assert result.checks_run == 12
 
 
 def test_numbering_is_stable_across_runs():
@@ -91,3 +92,83 @@ def test_formatting_helpers():
 )
 def test_restart_steps(values, restarts):
     assert restart_steps(values) == restarts
+
+
+def replicaset(name: str, revision: int, image: str, memory: str = "128Mi", created: datetime = NOW) -> dict:
+    return {
+        "metadata": {
+            "name": name,
+            "creationTimestamp": created.isoformat(),
+            "annotations": {"deployment.kubernetes.io/revision": str(revision)},
+            "ownerReferences": [{"kind": "Deployment", "name": "url-shortener-api"}],
+        },
+        "spec": {
+            "template": {
+                "spec": {
+                    "containers": [
+                        {
+                            "name": "api",
+                            "image": image,
+                            "resources": {"limits": {"memory": memory, "cpu": "250m"}},
+                        }
+                    ]
+                }
+            }
+        },
+    }
+
+
+def scaled_up(rs: str, at: datetime) -> dict:
+    return {
+        "metadata": {"creationTimestamp": at.isoformat()},
+        "lastTimestamp": at.isoformat(),
+        "reason": "ScalingReplicaSet",
+        "message": f"Scaled up replica set {rs} from 0 to 1",
+    }
+
+
+def changes_finding(cluster: FakeCluster):
+    return next((e for e in collect(cluster).evidence if e.check == "changes"), None)
+
+
+def test_recent_image_change_is_evidence():
+    cluster = FakeCluster()
+    cluster.replicasets = [
+        replicaset("api-old", 6, "url-shortener:0.2.1", created=NOW - timedelta(days=1)),
+        replicaset("api-new", 7, "url-shortener:0.9.9-missing", created=NOW - timedelta(minutes=2)),
+    ]
+    finding = changes_finding(cluster)
+    assert finding.id == "E1"  # the first check: a change is often the cause
+    assert finding.title == "Recent changes"
+    assert finding.summary == (
+        "url-shortener-api rolled out revision 7 2 min ago (was 6): "
+        "container api: image url-shortener:0.2.1 -> url-shortener:0.9.9-missing."
+    )
+
+
+def test_a_version_deployed_again_is_timed_by_its_rollout():
+    cluster = FakeCluster()
+    # The broken ReplicaSet exists since yesterday; the Deployment went back to it now.
+    cluster.replicasets = [
+        replicaset("api-old", 8, "url-shortener:0.2.1", created=NOW - timedelta(days=2)),
+        replicaset("api-broken", 9, "url-shortener:0.9.9-missing", "32Mi", created=NOW - timedelta(days=1)),
+    ]
+    cluster.rollout_events = [scaled_up("api-broken", NOW - timedelta(minutes=3))]
+    finding = changes_finding(cluster)
+    assert finding.data[0]["changes"] == [
+        "container api: image url-shortener:0.2.1 -> url-shortener:0.9.9-missing",
+        "container api: memory limit 128Mi -> 32Mi",
+    ]
+    assert finding.data[0]["minutes_ago"] == 3.0
+
+
+def test_old_changes_and_first_deployments_are_not_evidence():
+    cluster = FakeCluster()
+    cluster.replicasets = [
+        replicaset("api-old", 1, "url-shortener:0.2.0", created=NOW - timedelta(days=1)),
+        replicaset("api-new", 2, "url-shortener:0.2.1", created=NOW - timedelta(hours=2)),
+    ]
+    assert changes_finding(cluster) is None
+    first = replicaset("api-only", 1, "url-shortener:0.2.1", created=NOW - timedelta(minutes=1))
+    cluster.replicasets = [first]
+    assert changes_finding(cluster) is None

@@ -24,8 +24,8 @@ demo: ## Break Redis on purpose: Heimdall diagnoses it and opens a pull request
 demo-verify: ## After merging Heimdall's pull request: replay the load, see the verdict
 	@scripts/demo-verify.sh
 
-chaos: ## Run one Chaos Lab scenario: make chaos SCENARIO=bad-image (no SCENARIO: the list)
-	@python3 chaos/lab.py $(if $(SCENARIO),run $(SCENARIO),list)
+chaos: ## Run one Chaos Lab scenario: make chaos SCENARIO=bad-image RUNS=3 (no SCENARIO: the list)
+	@python3 chaos/lab.py $(if $(SCENARIO),run $(SCENARIO) --runs $(or $(RUNS),1),list)
 
 benchmark: ## Run every Chaos Lab scenario RUNS times (default 1, about 15 min each)
 	@python3 chaos/lab.py all --runs $(or $(RUNS),1)

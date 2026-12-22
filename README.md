@@ -206,11 +206,13 @@ Meta-alerts such as `Watchdog` and `InfoInhibitor`, and info alerts, never reach
 
 1. **Incident.** Alerts of a namespace join one open incident, which closes when all
    of them have resolved. A new symptom triggers a fresh collection.
-2. **Evidence.** Eleven read-only checks run in parallel and keep only what shows a
+2. **Evidence.** Twelve read-only checks run in parallel and keep only what shows a
    problem, numbered E1, E2... so a diagnosis can cite them:
    - Prometheus: container restarts, last termination reason (OOMKilled...), memory
      against limit, CPU throttling, unavailable replicas, 5xx ratio, p95 latency
-   - Kubernetes API: pods not ready or restarting, recent warning events
+   - Kubernetes API: recent changes (what a Deployment's last rollout changed in its
+     images and resources, if it started within the window), pods not ready or
+     restarting, recent warning events
    - Loki: recent error lines (judged by whole words and log level, so a Redis notice
      about `bf-error-rate` is not an error), and a scan for text written to manipulate
      an AI model
@@ -307,15 +309,15 @@ diagnosis Heimdall kept right, and is the pull request right (or absent, for the
 alarm). Every run goes to `chaos/results.jsonl`, and `docs/benchmark.md` lists them
 all, failures included.
 
-### Results: 12 runs on the laptop (21 to 22 December 2026)
+### Results: 15 runs on the laptop (21 to 22 December 2026)
 
-| Scenario | Runs | Model right | Rules right | Kept diagnosis right | Pull request right |
-|---|---|---|---|---|---|
-| `false-alarm` | 3 | n/a | n/a | 3/3 | 3/3 |
-| `redis-oom` | 3 | 3/3 | 3/3 | 3/3 | 3/3 |
-| `api-memory-too-low` | 3 | 3/3 | 3/3 | 3/3 | 3/3 |
-| `bad-image` | 3 | **0/3** | 3/3 | **0/3** | **0/3** |
-| **all** | 12 | 6/9 | 9/9 | 9/12 | 9/12 |
+| Heimdall | Scenario | Runs | Model right | Rules right | Kept diagnosis right | Pull request right |
+|---|---|---|---|---|---|---|
+| 0.3.0 | `false-alarm` | 3 | n/a | n/a | 3/3 | 3/3 |
+| 0.3.0 | `redis-oom` | 3 | 3/3 | 3/3 | 3/3 | 3/3 |
+| 0.3.0 | `api-memory-too-low` | 3 | 3/3 | 3/3 | 3/3 | 3/3 |
+| 0.3.0 | `bad-image` | 3 | **0/3** | 3/3 | **0/3** | **0/3** |
+| 0.3.1 | `bad-image` | 3 | 2/3 | 3/3 | 2/3 | 2/3 |
 
 Every fault was detected, and the diagnosis took 8 s from the incident (median). The
 false alarm found no evidence: no diagnosis, no pull request, three times out of three.
@@ -326,13 +328,22 @@ Each run, with its evidence and the model's own words, is in
 cause correctly ("cannot pull the image url-shortener:0.9.9-missing") and then
 proposes `investigate` instead of a rollback. The rules engine proposes the rollback
 every time. They disagree, so Heimdall opens no pull request and leaves the decision
-to a human: wrong, but safe. Across these 12 runs and the 5 of the first one, Heimdall
-never opened a wrong pull request.
+to a human: wrong, but safe. Across all 20 runs so far, the 5 of the first one
+included, Heimdall never opened a wrong pull request.
 
-A likely reason, to test next: the evidence shows a pod that cannot pull its image,
-but nothing says that a commit changed the image two minutes earlier. The model sees a
-broken reference, not a new version to roll back. Adding the workload's recent changes
-to the evidence, then running `bad-image` again, will tell.
+A likely reason: the evidence showed a pod that cannot pull its image, but nothing
+said that a commit had changed the image two minutes earlier. The model saw a broken
+reference, not a new version to roll back. Heimdall 0.3.1 adds that missing fact, a
+"Recent changes" finding read from the Deployment's ReplicaSets, and changes nothing
+else: not the prompt, not the model, not the rules.
+
+**The fix, measured: 0/3 to 2/3.** In all three runs with 0.3.1, the model now writes
+that the failure "occurred immediately after a revision rollout changed the image
+tag". Twice it proposes the rollback, the rules confirm it, and Heimdall opens the
+right pull request, back to 0.2.1. The third time it still answers `investigate`:
+safe again, no pull request. Three runs is a small sample: it shows that the missing
+fact mattered, not that the problem is solved. `docs/benchmark.md` keeps the runs of
+each version apart.
 
 ```bash
 make chaos                      # the scenarios

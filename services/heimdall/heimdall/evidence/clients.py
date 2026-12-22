@@ -102,6 +102,23 @@ class KubernetesClient:
         )
         return body.get("items", [])
 
+    async def replicasets(self, namespace: str) -> list[dict]:
+        body = await _get_json(
+            self._client, "kubernetes", f"/apis/apps/v1/namespaces/{namespace}/replicasets"
+        )
+        return body.get("items", [])
+
+    async def rollout_events(self, namespace: str) -> list[dict]:
+        """ScalingReplicaSet events: when a Deployment started rolling to a ReplicaSet,
+        also one it reuses (a rollback, or a version deployed again)."""
+        body = await _get_json(
+            self._client,
+            "kubernetes",
+            f"/api/v1/namespaces/{namespace}/events",
+            {"fieldSelector": "reason=ScalingReplicaSet"},
+        )
+        return body.get("items", [])
+
     async def _get_or_none(self, path: str) -> dict | None:
         try:
             return await _get_json(self._client, "kubernetes", path)

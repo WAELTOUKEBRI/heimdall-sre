@@ -28,6 +28,9 @@ class FakeLab(lab.Lab):
     def quiet(self, timeout: float = 0) -> None:
         pass
 
+    def heimdall_version(self) -> str:
+        return "0.3.1"
+
     def incidents(self, status=None):
         if self.injected and self.answer is not None:
             return [{"ref": self.answer["ref"], "namespace": "prod"}]
@@ -74,7 +77,8 @@ def test_false_alarm_run(monkeypatch):
     assert [a["status"] for a in fake.alerts] == ["firing", "resolved"]
     assert fake.closed_incidents == ["INC-0007"] and fake.closed_prs == []
     assert record["score"]["final_correct"] is True and record["score"]["pr_correct"] is True
-    assert json.loads(lab.RESULTS.read_text())["scenario"] == "false-alarm"
+    saved = json.loads(lab.RESULTS.read_text())
+    assert (saved["scenario"], saved["heimdall"]) == ("false-alarm", "0.3.1")
 
 
 def test_bad_image_run_closes_the_pull_request_and_undoes_the_fault():
