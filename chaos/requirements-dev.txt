@@ -1,4 +1,5 @@
 # The scoring and the report use the standard library only. Running scenarios also
 # needs Heimdall's packages (services/heimdall/requirements.txt), for its YAML edit.
+-r ../services/heimdall/requirements.txt
 pytest==9.2.0
 ruff==0.17.6
