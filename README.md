@@ -15,8 +15,8 @@ and a human review.
 > cross-checked by a rules engine, and proposes the fix as a pull request on the
 > GitOps repository. After a human merges it, Heimdall verifies it in the cluster, and
 > proposes a revert if the rollout fails. The Chaos Lab measures all of it: with
-> Heimdall 0.3.2, 12 runs out of 12 right, and no wrong pull request in 27 runs since
-> the first. A read-only web console shows it all at http://localhost:4000. The demo video is below; the write-up (step 6) comes next.
+> Heimdall 0.3.2, 12 runs out of 12 right, and no wrong pull request in 27  recorded runs.
+>  A read-only web console shows it all at http://localhost:4000. The demo video is below; the write-up (step 6) comes next.
 
 ## Demo (3 min)
 
