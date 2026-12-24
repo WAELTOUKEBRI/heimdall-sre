@@ -407,6 +407,31 @@ http://localhost:4000 opens Heimdall's console. It reads the same API as
 - **Guardrails**: who can do what, the policy, and the catalog of keys Heimdall may
   edit, read from Heimdall's running configuration.
 
+The console during the demo run shown in the video (INC-0050). The overview, once the
+fix was verified:
+
+![Heimdall console, Overview: the incident, its root cause, the fix and the figures](docs/img/console-overview.png)
+
+The incident while the pull request waits for a human: the diagnosis with the evidence
+it cites, the rules engine's agreement, the hypotheses it rejected, and the diff of the
+change:
+
+![Heimdall console, incident page: the diagnosis and the pull request awaiting merge](docs/img/console-incident.png)
+
+A few minutes after the merge, the same pull request: merged by a human, applied by
+Argo CD, verified after five minutes without a restart:
+
+<p align="center">
+  <img src="docs/img/console-pull-request-verified.png" width="520"
+       alt="Pull request #29 in the console: opened, merged, applied by Argo CD, verified">
+</p>
+
+The Chaos Lab and the Guardrails pages:
+
+![Heimdall console, Chaos Lab: pull request right by version, and every run](docs/img/console-chaos-lab.png)
+
+![Heimdall console, Guardrails: who can do what, the policy and the catalog of keys](docs/img/console-guardrails.png)
+
 It has no button that changes anything. A fix is merged in Gitea, where a human signs
 in and the branch protection applies: a merge button in the console would need a token
 that can merge, the very thing the design keeps away from Heimdall. And it shows only
