@@ -125,9 +125,16 @@ class IncidentSummary(BaseModel):
     diagnosis_confidence: float | None
     remediation_status: str | None
     pull_request: str | None
+    pull_request_number: int | None = None
+    change: str | None = None  # "key: old -> new"
+    # From the incident's opening: to its first diagnosis, and to a verified fix.
+    diagnosed_after_seconds: float | None = None
+    fixed_after_seconds: float | None = None
 
     @classmethod
     def of(cls, incident: Incident) -> "IncidentSummary":
+        remediation = incident.remediation
+        first_diagnosis = next((t.at for t in incident.timeline if t.kind == "diagnosis"), None)
         return cls(
             ref=incident.ref,
             namespace=incident.namespace,
@@ -145,6 +152,22 @@ class IncidentSummary(BaseModel):
             diagnosis_source=incident.diagnosis.source if incident.diagnosis else None,
             diagnosis_action=incident.diagnosis.action_label() if incident.diagnosis else None,
             diagnosis_confidence=incident.diagnosis.confidence if incident.diagnosis else None,
-            remediation_status=incident.remediation.status if incident.remediation else None,
-            pull_request=incident.remediation.pull_request.url if incident.remediation else None,
+            remediation_status=remediation.status if remediation else None,
+            pull_request=remediation.pull_request.url if remediation else None,
+            pull_request_number=remediation.pull_request.number if remediation else None,
+            change=(
+                f"{remediation.change.key}: {remediation.change.old} -> {remediation.change.new}"
+                if remediation
+                else None
+            ),
+            diagnosed_after_seconds=_seconds_after(incident.opened_at, first_diagnosis),
+            fixed_after_seconds=(
+                _seconds_after(incident.opened_at, remediation.concluded_at)
+                if remediation and remediation.status == "verified"
+                else None
+            ),
         )
+
+
+def _seconds_after(start: datetime, end: datetime | None) -> float | None:
+    return round((end - start).total_seconds(), 1) if end else None

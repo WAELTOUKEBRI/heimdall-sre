@@ -1,7 +1,7 @@
 # Heimdall in the lab: watches prod, published on node port 30400 (localhost:4000).
 image:
   repository: heimdall
-  tag: "0.3.2"
+  tag: "0.4.3"
 
 watchNamespaces:
   - prod
@@ -32,6 +32,11 @@ remediation:
           raise_cpu_limit: resources.limits.cpu
           scale_out: autoscaling.maxReplicas
           rollback_image: image.tag
+
+# The console at http://localhost:4000: links to the other lab tools.
+console:
+  grafanaUrl: http://localhost:3000
+  argocdUrl: http://localhost:8080
 
 service:
   type: NodePort

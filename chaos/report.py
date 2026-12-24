@@ -3,6 +3,7 @@
 import json
 import statistics
 from collections import defaultdict
+from datetime import UTC, datetime
 from pathlib import Path
 
 QUESTIONS = (
@@ -17,6 +18,32 @@ def load(path: Path) -> list[dict]:
     if not path.exists():
         return []
     return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+
+
+# A ConfigMap holds 1 MiB at most: the console's copy stays well under it.
+MAX_PUBLISHED_BYTES = 900_000
+
+
+def console_document(runs: list[dict], scenarios: dict[str, str], max_bytes: int = MAX_PUBLISHED_BYTES) -> str:
+    """The runs and the scenario texts as one JSON document, for Heimdall's console.
+
+    When it would not fit, the oldest runs are left out, and the document says how many.
+    """
+    runs = [{**run, "heimdall": run.get("heimdall", "0.3.0")} for run in runs]
+    dropped = 0
+    while True:
+        doc = json.dumps(
+            {
+                "generated_at": datetime.now(UTC).isoformat(timespec="seconds"),
+                "scenarios": scenarios,
+                "runs": runs[dropped:],
+                "dropped_runs": dropped,
+            },
+            separators=(",", ":"),
+        )
+        if len(doc.encode()) <= max_bytes or dropped >= len(runs):
+            return doc
+        dropped += max(1, (len(runs) - dropped) // 10)
 
 
 def _rate(values: list) -> str:

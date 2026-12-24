@@ -17,7 +17,7 @@ CLUSTER="heimdall"
 # image tag -> build context
 IMAGES=(
   "url-shortener:0.2.1 demo/url-shortener"
-  "heimdall:0.3.2 services/heimdall"
+  "heimdall:0.4.3 services/heimdall"
 )
 GITEA_URL="http://localhost:3300"
 GITEA_USER="gitea_admin"
@@ -257,13 +257,18 @@ GITEA_USER=$GITEA_USER
 GITEA_PASSWORD=$GITEA_PASSWORD
 EOF
 
+# The console's Chaos Lab page reads the results recorded in chaos/results.jsonl.
+if [[ -f "$ROOT/chaos/results.jsonl" ]]; then
+  python3 "$ROOT/chaos/lab.py" publish >/dev/null || warn "Chaos Lab results not published to the console: make benchmark-publish"
+fi
+
 printf '\n%sHeimdall lab is up.%s\n' "$C_BOLD" "$C_RESET"
 cat <<EOF
   Argo CD    http://localhost:8080
   Grafana    http://localhost:3000   (dashboard "Heimdall · url-shortener (prod)")
   Gitea      $GITEA_URL/$GITOPS_ORG/$GITOPS_REPO
   Demo API   http://localhost:8000
-  Heimdall   http://localhost:4000/api/v1/incidents
+  Heimdall   http://localhost:4000           (console; API under /api/v1)
 
   Passwords: make creds   (saved in .secrets/credentials.env, never committed)
   Checks:    make verify

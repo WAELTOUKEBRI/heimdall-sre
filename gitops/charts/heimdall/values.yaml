@@ -1,6 +1,6 @@
 image:
   repository: heimdall
-  tag: "0.3.2"
+  tag: "0.4.3"
   pullPolicy: IfNotPresent
 
 # Namespaces Heimdall investigates. It gets read-only access to these only.
@@ -62,6 +62,14 @@ remediation:
     maxCpu: "1"
     maxReplicas: 10
     targets: {}
+
+# The web console, served by Heimdall at /. It only reads.
+console:
+  # ConfigMap holding the Chaos Lab results, published from the host by `make benchmark`.
+  benchmarkConfigMap: heimdall-benchmark
+  # Links shown in the console's side panel; empty hides them.
+  grafanaUrl: ""
+  argocdUrl: ""
 
 # Secret holding the bearer token Alertmanager sends with each webhook call.
 webhookSecret:

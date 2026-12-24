@@ -182,6 +182,13 @@ check "Heimdall cannot read Secrets" cannot get secrets -n prod
 check "Heimdall cannot change workloads" cannot patch deployments -n prod
 check "Heimdall cannot delete pods" cannot delete pods -n prod
 check "Heimdall cannot read other namespaces" cannot list pods -n monitoring
+# The console: served by Heimdall, with a Content-Security-Policy that allows this origin only.
+console_served() {
+  local headers
+  headers="$(curl -fsS -D - -o /dev/null http://localhost:4000/)" || return 1
+  grep -qi "^content-security-policy: default-src 'none'; script-src 'self'" <<<"$headers"
+}
+
 
 step "GitOps PRs" "remediation by pull request"
 check "Heimdall opens pull requests as heimdall-bot (write, not admin)" bot_ready
@@ -191,6 +198,7 @@ step "Consoles" "web interfaces"
 check "Argo CD answers on :8080" curl -fsS -o /dev/null http://localhost:8080/healthz
 check "Grafana answers on :3000" curl -fsS -o /dev/null http://localhost:3000/api/health
 check "GitOps repo visible in Gitea on :3300" curl -fsS -o /dev/null http://localhost:3300/api/v1/repos/heimdall/gitops
+check "Heimdall console on :4000, strict CSP" console_served
 
 echo
 if [ "$FAILURES" -gt 0 ]; then

@@ -182,26 +182,35 @@ class IncidentService:
         incident = self.store.get(incident_id)  # re-read: alerts may have changed meanwhile
         if incident is None:
             return
-        previous_checks = {_check_key(e) for e in incident.evidence}
-        incident.evidence = _with_stable_ids(incident, result.evidence)
+        previous = {_check_key(e): e for e in incident.evidence}
+        fresh = _with_stable_ids(incident, result.evidence)
+        fresh_keys = {_check_key(e) for e in fresh}
+        # A finding that is gone stays on record, with the time it was collected: it was
+        # true then, and the diagnosis and the pull request may cite it. After a fix
+        # rolls out, the OOMKilled termination that caused it disappears from the pods.
+        kept = [e for key, e in previous.items() if key not in fresh_keys]
+        incident.evidence = sorted([*fresh, *kept], key=lambda e: int(e.id[1:]))
         incident.evidence_errors = result.errors
         if not result.errors:
             incident.evidence_status = "complete"
         else:
             incident.evidence_status = "partial" if result.evidence else "failed"
-        new_items = [e for e in incident.evidence if _check_key(e) not in previous_checks]
+        new_items = [e for e in fresh if _check_key(e) not in previous]
+        # Once a pull request rests on the diagnosis, the diagnosis stays as it was, whether
+        # new evidence comes from a refresh or from an alert that joins the incident: the
+        # incident has its one change, and later evidence shows the change at work.
+        frozen = incident.remediation is not None
+        kept_note = (
+            f"; diagnosis kept, pull request #{incident.remediation.pull_request.number} rests on it"
+            if frozen
+            else ""
+        )
 
         now = self.clock()
         if refresh:
             if new_items:
-                incident.timeline.append(
-                    TimelineEntry(
-                        at=now,
-                        kind="evidence",
-                        message="Evidence refreshed, new finding(s): "
-                        + ", ".join(e.title for e in new_items),
-                    )
-                )
+                message = "Evidence refreshed, new finding(s): " + ", ".join(e.title for e in new_items)
+                incident.timeline.append(TimelineEntry(at=now, kind="evidence", message=message + kept_note))
         else:
             message = (
                 f"Evidence collected: {len(result.evidence)} finding(s) from {result.checks_run} checks "
@@ -209,7 +218,7 @@ class IncidentService:
             )
             if result.errors:
                 message += f", {len(result.errors)} check(s) failed"
-            incident.timeline.append(TimelineEntry(at=now, kind="evidence", message=message))
+            incident.timeline.append(TimelineEntry(at=now, kind="evidence", message=message + kept_note))
             quarantined = sum(1 for e in result.evidence if e.suspicious)
             if quarantined:
                 incident.timeline.append(
@@ -222,7 +231,7 @@ class IncidentService:
         self.store.save(incident)
         if not refresh:
             self._start_refresh(incident_id)
-        if not refresh or new_items:
+        if not frozen and (not refresh or new_items):
             await self.diagnose(incident_id, update=refresh)
 
     # ---------- diagnosis ----------

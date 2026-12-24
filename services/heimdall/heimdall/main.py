@@ -25,7 +25,7 @@ from fastapi import BackgroundTasks, Body, Depends, FastAPI, Header, HTTPExcepti
 from fastapi.responses import JSONResponse, Response
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
-from heimdall import metrics
+from heimdall import __version__, console, metrics
 from heimdall.config import Settings, load_settings
 from heimdall.diagnosis.llm import OllamaClient
 from heimdall.diagnosis.rules import RulesEngine
@@ -91,6 +91,7 @@ def create_app(
             keep_alive=settings.llm_keep_alive,
         )
     clock_kwargs = {"clock": clock} if clock else {}
+    policy = Policy.from_json(settings.remediation_policy)
     remediator = None
     if settings.gitea_url and settings.gitea_token:
         clients["gitea"] = httpx.AsyncClient(
@@ -102,7 +103,7 @@ def create_app(
         remediator = Remediator(
             GiteaClient(clients["gitea"], settings.gitea_repo, public_url=settings.gitea_public_url),
             KubernetesClient(clients["kubernetes"]),
-            Policy.from_json(settings.remediation_policy),
+            policy,
             verify_minutes=settings.verify_minutes,
             rollout_minutes=settings.rollout_minutes,
             console_url=settings.console_url,
@@ -137,7 +138,7 @@ def create_app(
         for client in clients.values():
             await client.aclose()
 
-    app = FastAPI(title="Heimdall", version="0.3.2", lifespan=lifespan)
+    app = FastAPI(title="Heimdall", version=__version__, lifespan=lifespan)
     app.state.service = service
 
     def require_token(authorization: Annotated[str | None, Header()] = None) -> None:
@@ -215,4 +216,32 @@ def create_app(
             return {"enabled": False, "reachable": False}
         return await remediator.status()
 
+    @app.get("/api/v1/about")
+    def about():
+        """What the console shows that does not change while Heimdall runs."""
+        return {
+            "version": __version__,
+            "namespaces": list(settings.watch_namespaces),
+            "llm": {"enabled": llm is not None, "model": settings.llm_model if llm else None},
+            "remediation": {
+                "enabled": remediator is not None,
+                "repo": settings.gitea_repo,
+                "verify_minutes": settings.verify_minutes,
+                "rollout_minutes": settings.rollout_minutes,
+                "policy": policy.describe(),
+            },
+            "links": {
+                "gitea": (
+                    f"{settings.gitea_public_url}/{settings.gitea_repo}" if settings.gitea_public_url else ""
+                ),
+                "grafana": settings.grafana_url,
+                "argocd": settings.argocd_url,
+            },
+        }
+
+    @app.get("/api/v1/benchmark")
+    def benchmark():
+        return console.read_benchmark(Path(settings.benchmark_path))
+
+    console.mount(app)
     return app

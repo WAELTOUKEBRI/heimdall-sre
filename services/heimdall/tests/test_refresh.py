@@ -30,6 +30,24 @@ def test_refresh_adds_findings_that_appear_later(client, cluster):
     )
 
 
+def test_a_finding_that_disappears_stays_on_record(client, cluster, clock):
+    client.post("/api/v1/alerts", json=payload(alert()), headers=auth())
+    first = {e["title"]: e for e in client.get("/api/v1/incidents/INC-0001").json()["evidence"]}
+    assert "Memory use against limit" in first
+
+    clock.now += timedelta(minutes=2)
+    cluster.hidden = {"working_set"}  # the memory peak is no longer in the window
+    before = client.get("/api/v1/incidents/INC-0001").json()["timeline"]
+    assert client.portal.call(client.app.state.service.refresh, 1) is True
+
+    data = client.get("/api/v1/incidents/INC-0001").json()
+    now = {e["title"]: e for e in data["evidence"]}
+    assert now["Memory use against limit"] == first["Memory use against limit"]  # same id, same time
+    assert now["Container restarts"]["collected_at"] > first["Container restarts"]["collected_at"]
+    assert [int(e["id"][1:]) for e in data["evidence"]] == sorted(int(e["id"][1:]) for e in data["evidence"])
+    assert data["timeline"] == before  # nothing new: no entry, no new diagnosis
+
+
 def test_refresh_without_new_findings_keeps_the_timeline_quiet(client):
     client.post("/api/v1/alerts", json=payload(alert()), headers=auth())
     before = client.get("/api/v1/incidents/INC-0001").json()["timeline"]

@@ -80,6 +80,13 @@ open_ref="$(curl -fsS "$HEIMDALL/api/v1/incidents?status=open" |
 if [ -n "$open_ref" ]; then
   die "$open_ref is still open, and new alerts would join it. Wait until it closes (make incidents), then run again."
 fi
+# Each merged pull request raises the limit by half; past about 600 MB this demo can no
+# longer fill Redis, and would wait 10 minutes for an incident that never comes.
+limit="$(kubectl -n prod get statefulset url-shortener-redis \
+  -o jsonpath='{.spec.template.spec.containers[0].resources.limits.memory}')"
+if [ "$limit" != "256Mi" ]; then
+  die "Redis runs with a ${limit:-unknown} memory limit, raised by earlier pull requests; this demo fills 256Mi. Run: make demo-reset"
+fi
 BEFORE="$(incident_refs)"
 STARTED=$SECONDS
 

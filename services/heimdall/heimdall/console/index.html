@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Heimdall</title>
+<link rel="icon" href="/console/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/console/app.css">
+<script src="/console/app.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#view">Skip to content</a>
+<div class="shell">
+  <nav class="side" aria-label="Main">
+    <a class="brand" href="#/">
+      <span class="brand-mark" aria-hidden="true">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M15 4.5C13.2 11 9 16.2 3 18.8C10.5 20.5 17.2 16 20 9.5"/><ellipse cx="17.5" cy="7" rx="3.5" ry="1.6" transform="rotate(45 17.5 7)"/><path d="M7.6 16.9l1.6 1.9M11.4 13.9l2.1 1.6"/></svg>
+      </span>
+      <span class="brand-text"><b>Heimdall</b><small>AI SRE · changes by pull request only</small></span>
+    </a>
+    <div class="nav-links">
+      <a href="#/" data-page="overview">Overview</a>
+      <a href="#/incidents" data-page="incidents">Incidents <span class="count" id="open-count" hidden></span></a>
+      <a href="#/chaos" data-page="chaos">Chaos Lab</a>
+      <a href="#/guardrails" data-page="guardrails">Guardrails</a>
+    </div>
+    <div class="side-status" id="side-status" aria-live="polite"></div>
+  </nav>
+  <main id="view" tabindex="-1">
+    <p class="muted">Loading…</p>
+  </main>
+</div>
+<noscript><p class="noscript">The Heimdall console needs JavaScript. The same data is in the API: <a href="/api/v1/incidents">/api/v1/incidents</a>.</p></noscript>
+</body>
+</html>

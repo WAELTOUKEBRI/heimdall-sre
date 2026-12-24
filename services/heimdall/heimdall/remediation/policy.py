@@ -51,6 +51,27 @@ class Policy:
         options = {_snake(k): v for k, v in raw.items() if _snake(k) in known}
         return cls(targets=targets, **options)
 
+    def describe(self) -> dict:
+        """The policy as humans read it: what may change, and the bounds of a change."""
+        return {
+            "min_confidence": self.min_confidence,
+            "memory": {
+                "factor": self.memory_factor,
+                "step_mib": self.memory_step_mib,
+                "max": self.max_memory,
+            },
+            "cpu": {
+                "factor": self.cpu_factor,
+                "step_millicores": self.cpu_step_millicores,
+                "max": self.max_cpu,
+            },
+            "max_replicas": self.max_replicas,
+            "targets": {
+                name: {"file": t.file, "actions": dict(sorted(t.paths.items()))}
+                for name, t in sorted(self.targets.items())
+            },
+        }
+
     def target_for(self, target: str) -> tuple[str, Target] | None:
         """Exact match, or a workload alone when the catalog has one container for it."""
         if target in self.targets:

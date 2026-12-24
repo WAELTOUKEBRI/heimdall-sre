@@ -32,7 +32,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from report import load, render
+from report import console_document, load, render
 from scoring import Expected, score
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -217,6 +217,23 @@ class Lab:
         return kubectl(
             "-n", NAMESPACE, "exec", "url-shortener-redis-0", "-c", "redis", "--", "redis-cli", *args, check=check
         )
+
+    def redis_limit(self) -> str:
+        return kubectl(
+            "-n",
+            NAMESPACE,
+            "get",
+            "statefulset",
+            "url-shortener-redis",
+            "-o",
+            "jsonpath={.spec.template.spec.containers[0].resources.limits.memory}",
+        ).stdout.strip()
+
+    def redis_used_bytes(self) -> int:
+        for line in self.redis("INFO", "memory").stdout.splitlines():
+            if line.startswith("used_memory:"):
+                return int(line.split(":", 1)[1])
+        raise LabError("cannot read Redis memory use")
 
     def wait_ready(self) -> None:
         kubectl("-n", NAMESPACE, "rollout", "status", "statefulset/url-shortener-redis", "--timeout=300s")
@@ -591,9 +608,85 @@ def run_once(lab: Lab, scenario: Scenario) -> dict:
     return record
 
 
+DEMO_REDIS_LIMIT = "256Mi"
+REDIS_LIMIT_KEY = "redis.resources.limits.memory"
+
+
+def reset_redis(lab: Lab, timeout: float = 300, poll: float = 5) -> None:
+    """Puts the Redis memory limit back to 256Mi on main, for `make demo`.
+
+    Each merged pull request of the demo raises the limit by half (256Mi, 384Mi, 576Mi,
+    896Mi): past about 600 MB the demo no longer fills Redis, and nothing breaks. The
+    commit is made as gitea_admin, the way a person edits the repository.
+    """
+    read_key, _ = yaml_tools()
+    text, _ = lab.read_values()
+    current = read_key(text, REDIS_LIMIT_KEY)
+    if current == DEMO_REDIS_LIMIT:
+        log(f"Redis memory limit already {DEMO_REDIS_LIMIT} on main")
+    else:
+        used = lab.redis_used_bytes()
+        if used > 64 * 1024 * 1024:
+            raise LabError(
+                f"Redis holds {used // (1024 * 1024)} MB: it would not fit in {DEMO_REDIS_LIMIT} "
+                "after the restart. Remove the demo's chaos:* keys first."
+            )
+        lab.change_values({REDIS_LIMIT_KEY: DEMO_REDIS_LIMIT}, f"demo: Redis memory limit back to {DEMO_REDIS_LIMIT}")
+        log(f"committed on main: Redis memory limit {current} -> {DEMO_REDIS_LIMIT}")
+    deadline = time.monotonic() + timeout
+    while lab.redis_limit() != DEMO_REDIS_LIMIT:
+        if time.monotonic() > deadline:
+            raise LabError(f"Redis did not get {DEMO_REDIS_LIMIT} in {timeout:.0f}s (Argo CD?)")
+        time.sleep(poll)
+    lab.wait_ready()
+    log(f"Redis runs with {DEMO_REDIS_LIMIT}: ready for make demo")
+
+
 def write_report() -> None:
     REPORT.write_text(render(load(RESULTS), {name: cls.description for name, cls in SCENARIOS.items()}))
     print(f"\nWrote {REPORT.relative_to(ROOT)}")
+
+
+CONSOLE_CONFIGMAP = ("heimdall", "heimdall-benchmark")
+
+
+def publish() -> bool:
+    """Copies the results into the ConfigMap that Heimdall's console reads.
+
+    Server-side apply: a client-side apply would also store the whole document in an
+    annotation, which is limited to 256 KiB.
+    """
+    runs = load(RESULTS)
+    namespace, name = CONSOLE_CONFIGMAP
+    doc = console_document(runs, {n: cls.description for n, cls in SCENARIOS.items()})
+    manifest = {
+        "apiVersion": "v1",
+        "kind": "ConfigMap",
+        "metadata": {
+            "name": name,
+            "namespace": namespace,
+            "labels": {"app.kubernetes.io/part-of": "heimdall", "app.kubernetes.io/managed-by": "chaos-lab"},
+        },
+        "data": {"benchmark.json": doc},
+    }
+    try:
+        result = subprocess.run(  # noqa: S603
+            ["kubectl", "apply", "--server-side", "--force-conflicts", "--field-manager=chaos-lab", "-f", "-"],  # noqa: S607
+            input=json.dumps(manifest),
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    except (OSError, subprocess.TimeoutExpired) as err:
+        print(f"Results not published to the console: {err}", file=sys.stderr)
+        return False
+    if result.returncode != 0:
+        print(f"Results not published to the console: {result.stderr.strip()[:300]}", file=sys.stderr)
+        return False
+    dropped = json.loads(doc)["dropped_runs"]
+    note = f", the {dropped} oldest left out to fit" if dropped else ""
+    print(f"Published {len(runs)} run(s) to the console{note}: http://localhost:4000/#/chaos (within a minute)")
+    return True
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -606,6 +699,8 @@ def main(argv: list[str] | None = None) -> int:
     every = sub.add_parser("all")
     every.add_argument("--runs", type=int, default=1)
     sub.add_parser("report")
+    sub.add_parser("publish")
+    sub.add_parser("reset-redis")
     args = parser.parse_args(argv)
 
     if args.command == "list":
@@ -614,6 +709,15 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "report":
         write_report()
+        return 0
+    if args.command == "publish":
+        return 0 if publish() else 1
+    if args.command == "reset-redis":
+        try:
+            reset_redis(Lab())
+        except LabError as err:
+            print(f"Error: {err}", file=sys.stderr)
+            return 1
         return 0
     names = [args.scenario] if args.command == "run" else list(SCENARIOS)
     try:
@@ -626,6 +730,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     finally:
         write_report()
+        publish()
     return 0
 
 

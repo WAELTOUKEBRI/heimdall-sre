@@ -210,6 +210,40 @@ def test_diagnosis_becomes_a_pull_request(remediation_client, gitea):
     summary = remediation_client.get("/api/v1/incidents").json()[0]
     assert summary["remediation_status"] == "proposed"
     assert summary["pull_request"] == "http://localhost:3300/heimdall/gitops/pulls/1"
+    assert summary["pull_request_number"] == 1
+    assert summary["change"] == "redis.resources.limits.memory: 256Mi -> 384Mi"
+    assert summary["diagnosed_after_seconds"] == 0.0
+    assert summary["fixed_after_seconds"] is None
+
+
+def test_diagnosis_is_kept_once_a_pull_request_rests_on_it(remediation_client, cluster):
+    cluster.hidden = {"working_set"}  # the memory peak shows up only later
+    diagnosis = open_incident(remediation_client)["diagnosis"]
+
+    cluster.hidden = set()
+    assert remediation_client.portal.call(remediation_client.app.state.service.refresh, 1) is True
+    data = get(remediation_client)
+    assert "Memory use against limit" in [e["title"] for e in data["evidence"]]
+    assert data["diagnosis"] == diagnosis
+    assert data["timeline"][-1]["message"] == (
+        "Evidence refreshed, new finding(s): Memory use against limit; "
+        "diagnosis kept, pull request #1 rests on it"
+    )
+
+
+def test_an_alert_that_joins_later_leaves_the_diagnosis_alone(remediation_client):
+    """Seen live: UrlShortenerRedisRestarting fired minutes after the pull request."""
+    diagnosis = open_incident(remediation_client)["diagnosis"]
+    remediation_client.post(
+        "/api/v1/alerts", json=payload(alert(name="UrlShortenerRedisRestarting")), headers=auth()
+    )
+    data = get(remediation_client)
+    assert len(data["alerts"]) == 2
+    assert data["diagnosis"] == diagnosis
+    collected = [t["message"] for t in data["timeline"] if t["message"].startswith("Evidence collected")]
+    assert len(collected) == 2
+    assert collected[-1].endswith("; diagnosis kept, pull request #1 rests on it")
+    assert not [t for t in data["timeline"] if t["message"].startswith("Diagnosis updated")]
 
 
 def test_one_pull_request_per_incident(remediation_client, gitea):
@@ -286,6 +320,7 @@ def test_merge_apply_verify(remediation_client, gitea, cluster, clock):
     assert data["remediation"]["status"] == "verified"
     assert data["remediation"]["verdict"] == verdict
     assert gitea.comments[1] == [f"**Heimdall:** {verdict}"]
+    assert remediation_client.get("/api/v1/incidents").json()[0]["fixed_after_seconds"] == 360.0
 
 
 def test_symptom_back_means_not_fixed(remediation_client, gitea, cluster, clock):

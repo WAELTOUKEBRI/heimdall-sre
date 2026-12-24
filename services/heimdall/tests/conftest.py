@@ -441,6 +441,7 @@ def settings(tmp_path) -> Settings:
         kubernetes_token_path=str(tmp_path / "missing-token"),
         kubernetes_ca_path=str(tmp_path / "missing-ca.crt"),
         watch_namespaces=("prod",),
+        benchmark_path=str(tmp_path / "benchmark.json"),
     )
 
 

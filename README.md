@@ -10,13 +10,14 @@ service is healthy again.
 The AI never writes to the cluster. Every change goes through Git, policy checks
 and a human review.
 
-> **Status: step 5 of 6, in progress.** Heimdall turns alerts into incidents backed by
+> **Status: step 5 of 6 done.** Heimdall turns alerts into incidents backed by
 > numbered evidence, diagnoses them with a local LLM checked against that evidence and
 > cross-checked by a rules engine, and proposes the fix as a pull request on the
 > GitOps repository. After a human merges it, Heimdall verifies it in the cluster, and
 > proposes a revert if the rollout fails. The Chaos Lab measures all of it: with
 > Heimdall 0.3.2, 12 runs out of 12 right, and no wrong pull request in 32 runs since
-> the first. The web console comes next.
+> the first. A read-only web console shows it all at http://localhost:4000. The video
+> and the write-up (step 6) come next.
 
 ## See it run
 
@@ -219,7 +220,12 @@ Meta-alerts such as `Watchdog` and `InfoInhibitor`, and info alerts, never reach
      an AI model
 3. **Refresh.** Metrics lag behind events (scrape intervals, rate windows), so while
    the incident is open its evidence is collected again every 2 minutes, for 15
-   minutes. New findings are noted in the timeline.
+   minutes. New findings are noted in the timeline and update the diagnosis, until a
+   pull request rests on it: from then on the diagnosis stays as it was, even when
+   another alert joins the incident. A finding that
+   is no longer seen stays on record with the time it was collected: after a fix rolls
+   out, the `OOMKilled` termination that caused it is gone from the pods, but the
+   diagnosis and the pull request still cite it.
 4. **Resilience.** A backend that is down costs its own checks only: the incident is
    marked `partial` and lists what failed.
 
@@ -360,6 +366,7 @@ make chaos                      # the scenarios
 make chaos SCENARIO=bad-image   # one run
 make benchmark RUNS=3           # every scenario three times: about five hours, mostly waiting
 make benchmark-report           # docs/benchmark.md again from chaos/results.jsonl
+make benchmark-publish          # the results to the console (make benchmark does it at the end)
 ```
 
 The Chaos Lab acts as an operator: kubectl, the Gitea admin, Heimdall's API. Heimdall
@@ -376,7 +383,41 @@ and the new alert restarted its one-minute wait each time the waiting reason fli
 between `ErrImagePull` and `ImagePullBackOff`. All fixed. That first run is kept in
 `chaos/first-run.jsonl`; `docs/benchmark.md` reports the runs made since.
 
-### Security model
+## Step 5, second half: the web console
+
+http://localhost:4000 opens Heimdall's console. It reads the same API as
+`make incidents`, every 5 seconds, and has four pages:
+
+- **Overview**: the open incident, its root cause and the pull request waiting for
+  review; figures computed from the recorded incidents (median time to diagnosis,
+  fixes verified, median time from alert to verified fix, merge included); the latest
+  incidents.
+- **Incident**: the diagnosis (root cause, confidence, hypotheses, whether the rules
+  engine agrees, or why the model's answer was refused); every piece of evidence with
+  its query and, for metrics, a sparkline, quarantined lines flagged; the pull request
+  with its diff, the checks it passed, and where it stands: merged by whom, live,
+  verified, or reverted; the timeline.
+- **Chaos Lab**: the benchmark by version, and every run, failures included.
+  `make benchmark` copies `chaos/results.jsonl` into a ConfigMap at the end of the run;
+  the pod mounts it, so the console shows the results without Heimdall reaching the
+  host.
+- **Guardrails**: who can do what, the policy, and the catalog of keys Heimdall may
+  edit, read from Heimdall's running configuration.
+
+It has no button that changes anything. A fix is merged in Gitea, where a human signs
+in and the branch protection applies: a merge button in the console would need a token
+that can merge, the very thing the design keeps away from Heimdall. And it shows only
+what Heimdall recorded: no invented SLO or error budget.
+
+Three static files, HTML, CSS and JavaScript, with no framework and no build step,
+served by Heimdall itself. The page loads nothing from another site, and its
+Content-Security-Policy allows scripts, styles and requests from its own origin only.
+Alert text, log lines and the model's words go into the page as text, never parsed as
+HTML: a log line written to fool a model shows as a log line, and so would one written
+to fool a browser. Tests check that the script has no `innerHTML`, `eval` or
+`document.write`, and that no file points to another site.
+
+## Security model
 
 | Control | How |
 |---|---|
@@ -389,8 +430,9 @@ between `ErrImagePull` and `ImagePullBackOff`. All fixed. That first run is kept
 | Bounded changes | Only catalogued keys, by fixed rules, within caps; one pull request per incident; a failed rollout gets a revert pull request |
 | Local model | Ollama listens on the host's loopback; a relay exposes it on the kind network gateway only, not on the LAN |
 | Hardened pod | Non-root, read-only root filesystem, no capabilities, seccomp `RuntimeDefault` |
+| Read-only console | Same origin as the API, strict Content-Security-Policy, nothing from another site, untrusted text rendered as text; it changes nothing |
 
-### Heimdall API
+## Heimdall API
 
 | Endpoint | |
 |---|---|
@@ -401,6 +443,9 @@ between `ErrImagePull` and `ImagePullBackOff`. All fixed. That first run is kept
 | `POST /api/v1/incidents/INC-0001/close` | Close an open incident by hand (bearer token), used by the Chaos Lab |
 | `GET /api/v1/llm` | Is the model reachable, and pulled? |
 | `GET /api/v1/remediation` | Can Heimdall open pull requests: bot, permissions, catalogued targets |
+| `GET /api/v1/about` | Version, watched namespaces, policy and catalog, for the console |
+| `GET /api/v1/benchmark` | The Chaos Lab results published by `make benchmark` |
+| `GET /` | The web console |
 | `GET /metrics` | Heimdall's own metrics: alerts received, collection time, source errors, quarantined lines, LLM calls by outcome, answer time, tokens, agreement with the rules, remediation steps |
 
 ## Quick start
@@ -419,6 +464,7 @@ make llm-relay    # let Heimdall reach Ollama on the host (systemd service, asks
 make verify       # end-to-end checks
 make demo         # break Redis on purpose: Heimdall diagnoses it and opens a pull request
 make demo-verify  # after you merge it in Gitea: replay the load, see Heimdall's verdict
+make demo-reset   # before another make demo: each merged fix raised the Redis limit by half
 make creds        # generated passwords (stored in .secrets/, never committed)
 ```
 
@@ -428,7 +474,8 @@ make creds        # generated passwords (stored in .secrets/, never committed)
 | Grafana | http://localhost:3000 |
 | Gitea (GitOps repo) | http://localhost:3300/heimdall/gitops |
 | Demo API | http://localhost:8000 |
-| Heimdall API | http://localhost:4000/api/v1/incidents |
+| Heimdall console | http://localhost:4000 |
+| Heimdall API | http://localhost:4000/api/v1/incidents, http://localhost:4000/docs |
 
 `make down` deletes the cluster. To update a running lab after a `git pull`, run
 `make up` again: it rebuilds the images and pushes the platform changes to Gitea as a
@@ -439,7 +486,8 @@ smoke test passes through the NodePort, that Prometheus scrapes both API replica
 has loaded the alert rules, that Loki receives logs and Kubernetes events, and that
 Heimdall is ready, protected, wired to Alertmanager, limited to read-only access and
 able to reach its model, that its bot can open pull requests without being an admin,
-and that `main` only takes a human's merge.
+that `main` only takes a human's merge, and that the console is served with its
+security policy.
 
 `make demo` writes an instruction-like line into the API logs, adds light traffic,
 then fills Redis past its 256Mi limit until the kernel kills it, three times. It
@@ -481,9 +529,10 @@ gitops/            desired state, pushed to the in-cluster Gitea and synced by A
   envs/prod/       production values: the file Heimdall will propose changes to
 services/heimdall/ the agent: FastAPI, evidence collector, diagnosis (prompt, LLM client,
                    answer checks, rules engine), remediation (policy, YAML edit, Gitea,
-                   follow-up), incident store, tests
+                   follow-up), incident store, web console (heimdall/console/), tests
 demo/              url-shortener source code and tests
-chaos/             Chaos Lab: scenarios, scoring, results.jsonl (docs/benchmark.md)
+chaos/             Chaos Lab: scenarios, scoring, results.jsonl (docs/benchmark.md,
+                   and the console's copy)
 scripts/           install-tools, bootstrap, llm-relay, verify, demo-incident,
                    demo-verify, diagnose; CI helpers
 ```
@@ -506,5 +555,5 @@ GitLab CI on a self-hosted runner:
 | 2 | Evidence collection: Alertmanager webhook, PromQL, LogQL and events, incident store | Done |
 | 3 | Diagnosis: rules and a local LLM with structured, evidence-cited output | Done |
 | 4 | Remediation: policy-checked patch, pull request, post-sync verification, rollback | Done |
-| 5 | Chaos Lab and benchmark, web console | Chaos Lab done, console next |
+| 5 | Chaos Lab and benchmark, web console | Done |
 | 6 | Demo video and write-up | |

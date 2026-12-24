@@ -90,6 +90,12 @@ spec:
             - name: HEIMDALL_CONSOLE_URL
               value: {{ .Values.remediation.consoleUrl | quote }}
             {{- end }}
+            - name: HEIMDALL_BENCHMARK_PATH
+              value: /var/lib/heimdall/benchmark/benchmark.json
+            - name: HEIMDALL_GRAFANA_URL
+              value: {{ .Values.console.grafanaUrl | quote }}
+            - name: HEIMDALL_ARGOCD_URL
+              value: {{ .Values.console.argocdUrl | quote }}
           readinessProbe:
             httpGet:
               path: /readyz
@@ -113,6 +119,11 @@ spec:
               mountPath: /data
             - name: tmp
               mountPath: /tmp
+            # The Chaos Lab results, for the console. A directory mount, not subPath, so
+            # a new publication reaches the pod without a restart.
+            - name: benchmark
+              mountPath: /var/lib/heimdall/benchmark
+              readOnly: true
       volumes:
         - name: data
           persistentVolumeClaim:
@@ -120,3 +131,8 @@ spec:
         - name: tmp
           emptyDir:
             sizeLimit: 64Mi
+        - name: benchmark
+          configMap:
+            name: {{ .Values.console.benchmarkConfigMap }}
+            # Published by `make benchmark`; until then the console says there is none.
+            optional: true

@@ -1,7 +1,7 @@
 .DEFAULT_GOAL := help
 SHELL := /bin/bash
 
-.PHONY: help tools up llm-relay verify demo demo-verify chaos benchmark benchmark-report incidents diagnose status creds down test lint
+.PHONY: help tools up llm-relay verify demo demo-verify demo-reset chaos benchmark benchmark-report benchmark-publish incidents diagnose status creds down test lint
 
 help: ## Show the available targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  \033[1m%-17s\033[0m %s\n", $$1, $$2}'
@@ -24,6 +24,9 @@ demo: ## Break Redis on purpose: Heimdall diagnoses it and opens a pull request
 demo-verify: ## After merging Heimdall's pull request: replay the load, see the verdict
 	@scripts/demo-verify.sh
 
+demo-reset: ## Before another make demo: Redis memory limit back to 256Mi on main
+	@python3 chaos/lab.py reset-redis
+
 chaos: ## Run one Chaos Lab scenario: make chaos SCENARIO=bad-image RUNS=3 (no SCENARIO: the list)
 	@python3 chaos/lab.py $(if $(SCENARIO),run $(SCENARIO) --runs $(or $(RUNS),1),list)
 
@@ -32,6 +35,9 @@ benchmark: ## Run every Chaos Lab scenario RUNS times (default 1, about 15 min e
 
 benchmark-report: ## Write docs/benchmark.md from chaos/results.jsonl
 	@python3 chaos/lab.py report
+
+benchmark-publish: ## Show chaos/results.jsonl in the console (make benchmark does it at the end)
+	@python3 chaos/lab.py publish
 
 incidents: ## List Heimdall's incidents
 	@curl -fsS http://localhost:4000/api/v1/incidents | python3 -m json.tool

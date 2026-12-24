@@ -161,3 +161,61 @@ def test_quiet_waits_for_alerts_warnings_and_settled_pods(monkeypatch):
     monkeypatch.setattr(lab.time, "sleep", sleeps.append)
     quiet_lab.quiet()
     assert sleeps == [60, 60]  # alert + recent warning + young pods, then young pods, then quiet
+
+
+REAL_YAML_TOOLS = lab.yaml_tools  # the autouse fixture above swaps it for a stub
+
+
+@pytest.fixture
+def real_yaml(monkeypatch):
+    monkeypatch.setattr(lab, "yaml_tools", REAL_YAML_TOOLS)
+
+
+class RedisLab(lab.Lab):
+    """Only what reset_redis touches: the values file, Redis, the StatefulSet."""
+
+    def __init__(self, limit: str, used: int = 2_000_000):
+        self.text = f"redis:\n  resources:\n    limits:\n      cpu: 250m\n      memory: {limit}  # kept\n"
+        self.live = limit
+        self.used = used
+        self.commits: list[str] = []
+
+    def read_values(self):
+        return self.text, "sha"
+
+    def change_values(self, changes, message):
+        _, set_key = lab.yaml_tools()
+        for key, value in changes.items():
+            self.text = set_key(self.text, key, value)
+        self.commits.append(message)
+        self.live = changes[lab.REDIS_LIMIT_KEY]  # Argo CD, instantly
+        return {}
+
+    def redis_limit(self):
+        return self.live
+
+    def redis_used_bytes(self):
+        return self.used
+
+    def wait_ready(self):
+        pass
+
+
+def test_reset_redis_commits_256mi(real_yaml):
+    fake = RedisLab("896Mi")
+    lab.reset_redis(fake, timeout=1, poll=0)
+    assert fake.commits == ["demo: Redis memory limit back to 256Mi"]
+    assert "memory: 256Mi  # kept" in fake.text
+
+
+def test_reset_redis_does_nothing_when_already_256mi(real_yaml):
+    fake = RedisLab("256Mi")
+    lab.reset_redis(fake, timeout=1, poll=0)
+    assert fake.commits == []
+
+
+def test_reset_redis_refuses_while_redis_is_full(real_yaml):
+    fake = RedisLab("896Mi", used=300 * 1024 * 1024)
+    with pytest.raises(lab.LabError, match="300 MB"):
+        lab.reset_redis(fake, timeout=1, poll=0)
+    assert fake.commits == []

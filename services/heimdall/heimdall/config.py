@@ -45,6 +45,11 @@ class Settings:
     rollout_minutes: int = 10
     # Where humans reach Heimdall, for links in pull requests.
     console_url: str = "http://localhost:4000"
+    # Links shown by the console; empty hides them.
+    grafana_url: str = ""
+    argocd_url: str = ""
+    # The Chaos Lab results, published by `make benchmark` in a ConfigMap mounted here.
+    benchmark_path: str = "/var/lib/heimdall/benchmark/benchmark.json"
 
 
 def load_settings(env=None) -> Settings:
@@ -85,4 +90,7 @@ def load_settings(env=None) -> Settings:
         verify_minutes=int(env.get("HEIMDALL_VERIFY_MINUTES", defaults.verify_minutes)),
         rollout_minutes=int(env.get("HEIMDALL_ROLLOUT_MINUTES", defaults.rollout_minutes)),
         console_url=env.get("HEIMDALL_CONSOLE_URL", defaults.console_url).strip().rstrip("/"),
+        grafana_url=env.get("HEIMDALL_GRAFANA_URL", defaults.grafana_url).strip().rstrip("/"),
+        argocd_url=env.get("HEIMDALL_ARGOCD_URL", defaults.argocd_url).strip().rstrip("/"),
+        benchmark_path=env.get("HEIMDALL_BENCHMARK_PATH", defaults.benchmark_path).strip(),
     )
